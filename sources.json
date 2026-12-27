@@ -1,0 +1,66 @@
+{
+  "consensus-specs": {
+    "scope": "Full-parent cutoff source",
+    "origin": "https://github.com/frisitano/consensus-specs.git",
+    "ref": "refs/heads/eth-pqai/consensus-specs",
+    "commit": "89620c75bcc83fcf9c19f790e9220bacf68e215b",
+    "base": {
+      "commit": "b0ed6f5e2ab2394043b97d2c45f70fc1d4f79dc5",
+      "tree": "ba4ec595de547e4175a635f6fa7cbe5a31f3af3f"
+    },
+    "patch": "patches/consensus-specs/consensus-specs-izar.patch",
+    "sha256": "c8e8702152f3a4884b015b2a73c05f784ee81c67f17a241602ad78eadceb4de9",
+    "result_tree": "5a6d7045c562672646f3ac0f65548c14a69c509b"
+  },
+  "replay-source": {
+    "scope": "Offline producer source subset",
+    "origin": "https://github.com/frisitano/ethereum-package.git",
+    "ref": "refs/heads/eth-pqai/replay",
+    "commit": "a6aab0b3cf3f6c9f84afc068c587cfbf02ffb5e7",
+    "tree": "f4cba9c04a4b72e0eee403785a2b2cdad96e5bdf"
+  },
+  "eips": {
+    "scope": "Reviewed EIP source",
+    "origin": "https://github.com/frisitano/EIPs.git",
+    "ref": "refs/heads/eth-pqai/eips",
+    "commit": "5ce5c62af0de4cea111d49e136281190950e4644",
+    "tree": "26c38166bf336e30bf34a79f501cd28a81802252"
+  },
+  "typed-model": {
+    "scope": "Reviewed typed model source",
+    "origin": "https://github.com/frisitano/EthLib.git",
+    "ref": "refs/heads/eth-pqai/model",
+    "commit": "42eded23da2a2e01f988c2219978a48c763ce9ab",
+    "tree": "2e6e434eeae1449d787bde67dfadfd5e5a9943d1"
+  },
+  "runtime": {
+    "scope": "Runtime cleanup source; historical fixture runtime identities remain separate",
+    "origin": "https://github.com/frisitano/system-contracts.git",
+    "ref": "refs/heads/eth-pqai/runtime",
+    "commit": "7ed7aa3cba709155bf40881e3e4bfe466f2df885",
+    "tree": "4adb8396f569d219cd38f4dc3b6a5dff5e648f6f"
+  },
+  "documentation": {
+    "scope": "Published mdBook and Slidev source; historical generator inputs are separate",
+    "origin": "https://github.com/frisitano/slides.git",
+    "ref": "refs/heads/eth-pqai/docs",
+    "commit": "e24a8785c37e816d44f4e0c819c4831d2eb7730a",
+    "tree": "fb77b8c9bfb5d2c3ea87def3694667571f9317be",
+    "subtree": "338e8a199ebed747c12097f093fafca8990d0183"
+  },
+  "execution-specs": {
+    "scope": "Fresh-builder source derivative; includes separately cleared embedded runtime and vector files",
+    "origin": "https://github.com/ethereum/execution-specs.git",
+    "ref": "refs/heads/devnets/hegota/1",
+    "transport_tip": "8f251b1893d798e4477fd5ffabb50683e4307d87",
+    "base": {
+      "commit": "370d8cba2b165287e5c99c9828ece9e869358d5a",
+      "tree": "ee39241205bfaaf14f114bb92ff99218044bcc1b"
+    },
+    "patch": "patches/execution-specs/protocol.patch",
+    "sha256": "3b3cba096e797080d518ed75e6928bc5aba7b5e9c8c5ed81616af577c076bf46",
+    "reviewed_commit": "3ee2a2f23f0f6907c5829ac51ba097eef68b2ace",
+    "reviewed_tree": "2a419f66ed9c342e4774f964b7180b9da5e4033f",
+    "result_tree": "5439db9252b07da5bf4c62edf27a6eb1c7d48e65"
+  }
+}

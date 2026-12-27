@@ -1,0 +1,17 @@
+<body>
+  <script>
+    // A rejected module import can stay cached in the current document.
+    // Reload once at the same hash so the browser can recover the slide.
+    window.addEventListener('vite:preloadError', (event) => {
+      const key = 'registry-preview:reload:' + location.pathname + location.hash
+      try {
+        if (sessionStorage.getItem(key)) return
+        sessionStorage.setItem(key, '1')
+      } catch {
+        return
+      }
+      event.preventDefault()
+      location.reload()
+    })
+  </script>
+</body>

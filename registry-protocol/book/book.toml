@@ -1,0 +1,7 @@
+[book]
+title = "Standalone registry and credential deposits"
+src = "src"
+language = "en"
+
+[build]
+create-missing = false

@@ -1,0 +1,2673 @@
+diff --git a/specs/izar/beacon-chain.md b/specs/izar/beacon-chain.md
+index 1a9df88ef26a61711e5ac91f14b929c18fd8859d..f176cbdc112fe006a599a7e50b5e95beca340bc7 100644
+--- a/specs/izar/beacon-chain.md
++++ b/specs/izar/beacon-chain.md
+@@ -45,7 +45,15 @@
+     - [`BuilderExitRequest`](#builderexitrequest)
+     - [`ConsolidationRequest`](#consolidationrequest)
+     - [`DepositRequest`](#depositrequest)
++    - [`TopUpRequest`](#topuprequest)
++    - [`DepositRequests`](#depositrequests)
++    - [`TopUpRequests`](#topuprequests)
++    - [`PQBuilderDepositRequest`](#pqbuilderdepositrequest)
++    - [`PQBuilderDepositRequests`](#pqbuilderdepositrequests)
++    - [`PQBuilderTopUpRequest`](#pqbuildertopuprequest)
++    - [`PQBuilderTopUpRequests`](#pqbuildertopuprequests)
+     - [`ExecutionRequests`](#executionrequests)
++    - [`ParentExecutionRequests`](#parentexecutionrequests)
+     - [`IndexedAttestation`](#indexedattestation)
+     - [`PayloadAttestationMessage`](#payloadattestationmessage)
+     - [`PendingDeposit`](#pendingdeposit)
+@@ -77,6 +85,8 @@
+     - [New `compute_vrf_leaf`](#new-compute_vrf_leaf)
+     - [New `compute_deposit_vrf_root`](#new-compute_deposit_vrf_root)
+     - [New `compute_pre_fork_execution_requests_root`](#new-compute_pre_fork_execution_requests_root)
++    - [New `get_payload_execution_requests`](#new-get_payload_execution_requests)
++    - [New `get_parent_execution_requests`](#new-get_parent_execution_requests)
+   - [Predicates](#predicates)
+     - [Modified `is_valid_indexed_attestation`](#modified-is_valid_indexed_attestation)
+     - [Modified `is_fully_withdrawable_validator`](#modified-is_fully_withdrawable_validator)
+@@ -132,10 +142,13 @@
+         - [Modified `process_attestation`](#modified-process_attestation)
+       - [Deposit requests](#deposit-requests)
+         - [Modified `process_deposit_request`](#modified-process_deposit_request)
++        - [New `process_credential_deposit_request`](#new-process_credential_deposit_request)
++        - [New `process_credential_top_up_request`](#new-process_credential_top_up_request)
+         - [Modified `get_validator_from_deposit`](#modified-get_validator_from_deposit)
+         - [Modified `add_validator_to_registry`](#modified-add_validator_to_registry)
+       - [Builder deposit requests](#builder-deposit-requests)
+         - [Modified `add_builder_to_registry`](#modified-add_builder_to_registry)
++        - [New `process_pq_builder_deposit_request`](#new-process_pq_builder_deposit_request)
+         - [Modified `process_builder_deposit_request`](#modified-process_builder_deposit_request)
+       - [Builder exit requests](#builder-exit-requests)
+         - [Modified `process_builder_exit_request`](#modified-process_builder_exit_request)
+@@ -148,6 +161,8 @@
+       - [Set sweep threshold requests](#set-sweep-threshold-requests)
+         - [New `process_set_sweep_threshold_request`](#new-process_set_sweep_threshold_request)
+     - [Parent execution payload](#parent-execution-payload)
++      - [New `validate_pq_builder_funding_cap`](#new-validate_pq_builder_funding_cap)
++      - [New `get_pq_builder_top_up_index`](#new-get_pq_builder_top_up_index)
+       - [Modified `apply_parent_execution_payload`](#modified-apply_parent_execution_payload)
+       - [Modified `process_parent_execution_payload`](#modified-process_parent_execution_payload)
+ 
+@@ -295,7 +310,7 @@ class VRFProof(Vector[Bytes40]):
+ ```python
+ class XMSSPubkey(Bytes40):
+     """
+-    A leanXMSS public key, the Merkle root followed by the public parameter.
++    A leanXMSS public key, the public parameter followed by the Merkle root.
+     """
+ ```
+ 
+@@ -448,9 +463,16 @@ still sum to `WEIGHT_DENOMINATOR`.
+ 
+ *[New in Izar:EIP8148]*
+ 
+-| Name                           | Value            |
+-| ------------------------------ | ---------------- |
+-| `SWEEP_THRESHOLD_REQUEST_TYPE` | `Bytes1("0x08")` |
++| Name                                        | Value            |
++| ------------------------------------------- | ---------------- |
++| `SWEEP_THRESHOLD_REQUEST_TYPE`              | `Bytes1("0x08")` |
++| `CREDENTIAL_DEPOSIT_REQUEST_TYPE`           | `Bytes1("0x09")` |
++| `CREDENTIAL_TOP_UP_REQUEST_TYPE`            | `Bytes1("0x0a")` |
++| `MAX_CREDENTIAL_DEPOSITS_PER_BLOCK`         | `32`             |
++| `MAX_CREDENTIAL_TOP_UPS_PER_BLOCK`          | `32`             |
++| `PQ_BUILDER_DEPOSIT_REQUEST_TYPE`           | `Bytes1("0x0b")` |
++| `PQ_BUILDER_TOP_UP_REQUEST_TYPE`            | `Bytes1("0x0c")` |
++| `MAX_PQ_BUILDER_FUNDING_REQUESTS_PER_BLOCK` | `4`              |
+ 
+ ### Misc
+ 
+@@ -610,7 +632,7 @@ class BeaconBlockBody(ProgressiveContainer):
+     signed_execution_payload_bid: SignedExecutionPayloadBid
+     # [Modified in Izar:EIP8530]
+     # Removed `payload_attestations`
+-    parent_execution_requests: ExecutionRequests
++    parent_execution_requests: ParentExecutionRequests
+ ```
+ 
+ <details>
+@@ -632,7 +654,8 @@ class BeaconBlockBody(ProgressiveContainer):
+ -    bls_to_execution_changes: BLSToExecutionChanges
+      signed_execution_payload_bid: SignedExecutionPayloadBid
+ -    payload_attestations: PayloadAttestations
+-     parent_execution_requests: ExecutionRequests
++-    parent_execution_requests: ExecutionRequests
+++    parent_execution_requests: ParentExecutionRequests
+ ```
+ 
+ </details>
+@@ -869,81 +892,140 @@ class ConsolidationRequest(Container):
+ 
+ #### `DepositRequest`
+ 
+-*[Modified in Izar:EIP8530]*
++These fixed-width SSZ records are concatenated, in receipt order within each
++type, after the corresponding Engine request type byte. The type bytes and caps
++in this spec are private fixture parameters pending protocol assignment.
+ 
+ ```python
+ class DepositRequest(Container):
+-    # [Modified in Izar:EIP8530]
+-    pubkey: Bytes48
++    pubkey: XMSSPubkey
++    vrf_material: VRFRoot
+     withdrawal_credentials: Bytes32
++    sweep_threshold: Gwei
+     amount: Gwei
+-    # [Modified in Izar:EIP8530]
+-    signature: Bytes96
+-    index: Uint64
+ ```
+ 
+-<details>
+-<summary>Diff from Electra</summary>
++#### `TopUpRequest`
+ 
+-```diff
+- class DepositRequest(Container):
+--    pubkey: BLSPubkey
+-+    pubkey: Bytes48
+-     withdrawal_credentials: Bytes32
+-     amount: Gwei
+--    signature: BLSSignature
+-+    signature: Bytes96
+-     index: Uint64
++```python
++class TopUpRequest(Container):
++    pubkey: XMSSPubkey
++    amount: Gwei
+ ```
+ 
+-</details>
++#### `DepositRequests`
+ 
+-#### `ExecutionRequests`
++```python
++class DepositRequests(List[DepositRequest]):
++    LIMIT = MAX_CREDENTIAL_DEPOSITS_PER_BLOCK
++```
+ 
+-*[Modified in Izar:EIP8148:EIP8531]*
++#### `TopUpRequests`
+ 
+-*Note*: The PQ registration request lists are kept but no longer processed. They
+-let the first block after the upgrade carry the requests of a full parent from
+-before it, and are empty for every later parent, since the execution layer no
+-longer produces them.
++```python
++class TopUpRequests(List[TopUpRequest]):
++    LIMIT = MAX_CREDENTIAL_TOP_UPS_PER_BLOCK
++```
++
++#### `PQBuilderDepositRequest`
++
++The offline builder fixture uses a distinct receipt-derived request type. Its
++68-byte record contains the canonical key, the execution controller bound by the
++builder proof, and the amount in gwei as a little-endian uint64.
++
++```python
++class PQBuilderDepositRequest(Container):
++    pubkey: XMSSPubkey
++    controller: ExecutionAddress
++    amount: Gwei
++```
++
++#### `PQBuilderDepositRequests`
++
++```python
++class PQBuilderDepositRequests(List[PQBuilderDepositRequest]):
++    LIMIT = MAX_PQ_BUILDER_FUNDING_REQUESTS_PER_BLOCK
++```
++
++#### `PQBuilderTopUpRequest`
++
++In the offline candidate the expected controller identifies the existing builder
++account to credit. The funder may be a different account.
++
++```python
++class PQBuilderTopUpRequest(Container):
++    pubkey: XMSSPubkey
++    controller: ExecutionAddress
++    amount: Gwei
++```
++
++#### `PQBuilderTopUpRequests`
++
++```python
++class PQBuilderTopUpRequests(List[PQBuilderTopUpRequest]):
++    LIMIT = MAX_PQ_BUILDER_FUNDING_REQUESTS_PER_BLOCK
++```
++
++#### `ExecutionRequests`
++
++This is the type committed to by an Izar payload bid. The retired request fields
++leave gaps at indices 0, 5 and 6. Indices 9 and 10 remain reserved. The
++provisional builder list at index 13 changes Izar commitments even when empty.
++Use this layout only in a separate offline candidate history. The original Heze
++bid commitment remains unchanged.
++
++The execution layer stops extracting legacy deposits and stops both PQ
++registration dequeues at the first Izar execution block. The historical
++contracts and queues retain their state. The new deposit contract remains
++inhibited through that block's transactions. Execution enables it after the
++authenticated migration, coverage and authority checks at the end of the block,
++so the next block is the first that can produce credential funding requests.
++Consensus accepts execution's receipt-derived batches through the existing typed
++Engine request array.
+ 
+ ```python
+ class ExecutionRequests(ProgressiveContainer):
+-    ACTIVE_FIELDS = active_fields(width=9)
++    ACTIVE_FIELDS = active_fields(width=15, gaps=(0, 5, 6, 9, 10))
+ 
+-    deposits: DepositRequests
+     withdrawals: WithdrawalRequests
+     consolidations: ConsolidationRequests
+     builder_deposits: BuilderDepositRequests
+     builder_exits: BuilderExitRequests
+-    validator_pq_registrations: ValidatorPQRegistrationRequests
+-    builder_pq_registrations: BuilderPQRegistrationRequests
+-    # [New in Izar:EIP8531]
+     voluntary_exits: VoluntaryExitRequests
+-    # [New in Izar:EIP8148]
+     sweep_thresholds: SweepThresholdRequests
++    deposits: DepositRequests
++    top_ups: TopUpRequests
++    pq_builder_deposits: PQBuilderDepositRequests
++    pq_builder_top_ups: PQBuilderTopUpRequests
+ ```
+ 
+-<details>
+-<summary>Diff from Heze</summary>
++#### `ParentExecutionRequests`
+ 
+-```diff
+- class ExecutionRequests(ProgressiveContainer):
+--    ACTIVE_FIELDS = active_fields(width=7)
+-+    ACTIVE_FIELDS = active_fields(width=9)
++A beacon block carries parent requests in a single SSZ type. This form can carry
++the historical fields of a full Heze parent, including
++`deposits: heze.DepositRequests`. Its `credential_deposits` and
++`credential_top_ups` carry the active Izar funding fields separately. The parent
++bid slot selects which fields are eligible and which type supplies the
++commitment.
+ 
+-     deposits: DepositRequests
+-     withdrawals: WithdrawalRequests
+-     consolidations: ConsolidationRequests
+-     builder_deposits: BuilderDepositRequests
+-     builder_exits: BuilderExitRequests
+-     validator_pq_registrations: ValidatorPQRegistrationRequests
+-     builder_pq_registrations: BuilderPQRegistrationRequests
+-+    voluntary_exits: VoluntaryExitRequests
+-+    sweep_thresholds: SweepThresholdRequests
+-```
++```python
++class ParentExecutionRequests(ProgressiveContainer):
++    ACTIVE_FIELDS = active_fields(width=15, gaps=(9, 10))
+ 
+-</details>
++    deposits: heze.DepositRequests
++    withdrawals: WithdrawalRequests
++    consolidations: ConsolidationRequests
++    builder_deposits: BuilderDepositRequests
++    builder_exits: BuilderExitRequests
++    validator_pq_registrations: ValidatorPQRegistrationRequests
++    builder_pq_registrations: BuilderPQRegistrationRequests
++    voluntary_exits: VoluntaryExitRequests
++    sweep_thresholds: SweepThresholdRequests
++    credential_deposits: DepositRequests
++    credential_top_ups: TopUpRequests
++    pq_builder_deposits: PQBuilderDepositRequests
++    pq_builder_top_ups: PQBuilderTopUpRequests
++```
+ 
+ #### `IndexedAttestation`
+ 
+@@ -1015,6 +1097,9 @@ class PendingDeposit(Container):
+     # [Modified in Izar:EIP8530]
+     signature: Bytes96
+     slot: Slot
++    is_credential_deposit: Boolean
++    is_credential_top_up: Boolean
++    sweep_threshold: Gwei
+ ```
+ 
+ <details>
+@@ -1029,6 +1114,9 @@ class PendingDeposit(Container):
+ -    signature: BLSSignature
+ +    signature: Bytes96
+      slot: Slot
+++    is_credential_deposit: Boolean
+++    is_credential_top_up: Boolean
+++    sweep_threshold: Gwei
+ ```
+ 
+ </details>
+@@ -1589,18 +1677,17 @@ def compute_deposit_vrf_root(deposit: PendingDeposit) -> VRFRoot:
+ *[New in Izar:EIP8530]*
+ 
+ ```python
+-def compute_pre_fork_execution_requests_root(requests: ExecutionRequests) -> Root:
++def compute_pre_fork_execution_requests_root(requests: ParentExecutionRequests) -> Root:
+     """
+     Return the root of ``requests`` as the Heze ``ExecutionRequests``.
+     """
+-    deposits = ssz_serialize(requests.deposits)
+     withdrawals = ssz_serialize(requests.withdrawals)
+     consolidations = ssz_serialize(requests.consolidations)
+     builder_deposits = ssz_serialize(requests.builder_deposits)
+     builder_exits = ssz_serialize(requests.builder_exits)
+     return hash_tree_root(
+         heze.ExecutionRequests(
+-            deposits=ssz_deserialize(heze.DepositRequests, deposits),
++            deposits=requests.deposits,
+             withdrawals=ssz_deserialize(heze.WithdrawalRequests, withdrawals),
+             consolidations=ssz_deserialize(heze.ConsolidationRequests, consolidations),
+             builder_deposits=ssz_deserialize(heze.BuilderDepositRequests, builder_deposits),
+@@ -1611,6 +1698,65 @@ def compute_pre_fork_execution_requests_root(requests: ExecutionRequests) -> Roo
+     )
+ ```
+ 
++#### New `get_payload_execution_requests`
++
++```python
++def get_payload_execution_requests(requests: ParentExecutionRequests) -> ExecutionRequests:
++    assert len(requests.deposits) == 0
++    assert len(requests.validator_pq_registrations) == 0
++    assert len(requests.builder_pq_registrations) == 0
++    validate_pq_builder_funding_cap(requests)
++    return ExecutionRequests(
++        withdrawals=requests.withdrawals,
++        consolidations=requests.consolidations,
++        builder_deposits=requests.builder_deposits,
++        builder_exits=requests.builder_exits,
++        voluntary_exits=requests.voluntary_exits,
++        sweep_thresholds=requests.sweep_thresholds,
++        deposits=requests.credential_deposits,
++        top_ups=requests.credential_top_ups,
++        pq_builder_deposits=requests.pq_builder_deposits,
++        pq_builder_top_ups=requests.pq_builder_top_ups,
++    )
++```
++
++#### New `get_parent_execution_requests`
++
++```python
++def get_parent_execution_requests(
++    requests: ExecutionRequests | heze.ExecutionRequests,
++) -> ParentExecutionRequests:
++    if isinstance(requests, heze.ExecutionRequests):
++        return ParentExecutionRequests(
++            deposits=requests.deposits.copy(),
++            withdrawals=ssz_deserialize(WithdrawalRequests, ssz_serialize(requests.withdrawals)),
++            consolidations=ssz_deserialize(
++                ConsolidationRequests, ssz_serialize(requests.consolidations)
++            ),
++            builder_deposits=ssz_deserialize(
++                BuilderDepositRequests, ssz_serialize(requests.builder_deposits)
++            ),
++            builder_exits=ssz_deserialize(
++                BuilderExitRequests, ssz_serialize(requests.builder_exits)
++            ),
++            validator_pq_registrations=requests.validator_pq_registrations,
++            builder_pq_registrations=requests.builder_pq_registrations,
++        )
++
++    return ParentExecutionRequests(
++        withdrawals=requests.withdrawals,
++        consolidations=requests.consolidations,
++        builder_deposits=requests.builder_deposits,
++        builder_exits=requests.builder_exits,
++        voluntary_exits=requests.voluntary_exits,
++        sweep_thresholds=requests.sweep_thresholds,
++        credential_deposits=requests.deposits,
++        credential_top_ups=requests.top_ups,
++        pq_builder_deposits=requests.pq_builder_deposits,
++        pq_builder_top_ups=requests.pq_builder_top_ups,
++    )
++```
++
+ ### Predicates
+ 
+ #### Modified `is_valid_indexed_attestation`
+@@ -2514,6 +2660,9 @@ def apply_pending_deposit(state: BeaconState, deposit: PendingDeposit) -> None:
+     validator_pubkeys = [validator.pubkey for validator in state.validators]
+     # [Modified in Izar:EIP8530]
+     if pubkey not in validator_pubkeys:
++        # A top-up cannot recreate a validator whose key was removed while pending.
++        if deposit.is_credential_top_up:
++            return
+         # Do not create validators with BLS withdrawal credentials
+         if deposit.withdrawal_credentials[:1] == BLS_WITHDRAWAL_PREFIX:
+             return
+@@ -2527,8 +2676,8 @@ def apply_pending_deposit(state: BeaconState, deposit: PendingDeposit) -> None:
+             compute_deposit_vrf_root(deposit),
+             deposit.withdrawal_credentials,
+             deposit.amount,
++            deposit.sweep_threshold if deposit.is_credential_deposit else None,
+         )
+-        # [New in Izar:EIP8530]
+         if is_legacy_pubkey(deposit.pubkey):
+             epoch = get_current_epoch(state)
+             validator = state.validators[index]
+@@ -2540,47 +2689,6 @@ def apply_pending_deposit(state: BeaconState, deposit: PendingDeposit) -> None:
+         increase_balance(state, validator_index, deposit.amount)
+ ```
+ 
+-<details>
+-<summary>Diff from Heze</summary>
+-
+-```diff
+- def apply_pending_deposit(state: BeaconState, deposit: PendingDeposit) -> None:
+-     """
+-     Applies ``deposit`` to the ``state`` without creating validators with BLS withdrawal credentials.
+-     """
+-+    pubkey = compute_deposit_pubkey(deposit.pubkey, deposit.withdrawal_credentials)
+-     validator_pubkeys = [validator.pubkey for validator in state.validators]
+--    if deposit.pubkey not in validator_pubkeys:
+-+    if pubkey not in validator_pubkeys:
+-         if deposit.withdrawal_credentials[:1] == BLS_WITHDRAWAL_PREFIX:
+-             return
+--        if is_valid_deposit_signature(
+--            deposit.pubkey, deposit.withdrawal_credentials, deposit.amount, deposit.signature
+--        ):
+--            add_validator_to_registry(
+--                state, deposit.pubkey, deposit.withdrawal_credentials, deposit.amount
+--            )
+-+        index = get_index_for_new_validator(state)
+-+        add_validator_to_registry(
+-+            state,
+-+            pubkey,
+-+            compute_deposit_vrf_root(deposit),
+-+            deposit.withdrawal_credentials,
+-+            deposit.amount,
+-+        )
+-+        if is_legacy_pubkey(deposit.pubkey):
+-+            epoch = get_current_epoch(state)
+-+            validator = state.validators[index]
+-+            validator.exit_epoch = epoch
+-+            validator.withdrawable_epoch = epoch + MIN_VALIDATOR_WITHDRAWABILITY_DELAY
+-     else:
+--        validator_index = ValidatorIndex(validator_pubkeys.index(deposit.pubkey))
+-+        validator_index = ValidatorIndex(validator_pubkeys.index(pubkey))
+-         increase_balance(state, validator_index, deposit.amount)
+-```
+-
+-</details>
+-
+ #### Modified `process_pending_deposits`
+ 
+ *[Modified in Izar:EIP8530]*
+@@ -3056,20 +3164,18 @@ def get_validators_sweep_withdrawals(
+ 
+ ```python
+ def get_execution_requests_list(execution_requests: ExecutionRequests) -> Sequence[bytes]:
+-    requests: Sequence[tuple[Bytes1, ProgressiveList]] = [
+-        (DEPOSIT_REQUEST_TYPE, execution_requests.deposits),
++    requests = [
+         (WITHDRAWAL_REQUEST_TYPE, execution_requests.withdrawals),
+         (CONSOLIDATION_REQUEST_TYPE, execution_requests.consolidations),
+         (BUILDER_DEPOSIT_REQUEST_TYPE, execution_requests.builder_deposits),
+         (BUILDER_EXIT_REQUEST_TYPE, execution_requests.builder_exits),
+-        (VALIDATOR_PQ_REGISTRATION_REQUEST_TYPE, execution_requests.validator_pq_registrations),
+-        (BUILDER_PQ_REGISTRATION_REQUEST_TYPE, execution_requests.builder_pq_registrations),
+-        # [New in Izar:EIP8531]
+         (VOLUNTARY_EXIT_REQUEST_TYPE, execution_requests.voluntary_exits),
+-        # [New in Izar:EIP8148]
+         (SWEEP_THRESHOLD_REQUEST_TYPE, execution_requests.sweep_thresholds),
++        (CREDENTIAL_DEPOSIT_REQUEST_TYPE, execution_requests.deposits),
++        (CREDENTIAL_TOP_UP_REQUEST_TYPE, execution_requests.top_ups),
++        (PQ_BUILDER_DEPOSIT_REQUEST_TYPE, execution_requests.pq_builder_deposits),
++        (PQ_BUILDER_TOP_UP_REQUEST_TYPE, execution_requests.pq_builder_top_ups),
+     ]
+-
+     return [
+         request_type + ssz_serialize(request_data)
+         for request_type, request_data in requests
+@@ -3077,32 +3183,6 @@ def get_execution_requests_list(execution_requests: ExecutionRequests) -> Sequen
+     ]
+ ```
+ 
+-<details>
+-<summary>Diff from Heze</summary>
+-
+-```diff
+- def get_execution_requests_list(execution_requests: ExecutionRequests) -> Sequence[bytes]:
+-     requests: Sequence[tuple[Bytes1, ProgressiveList]] = [
+-         (DEPOSIT_REQUEST_TYPE, execution_requests.deposits),
+-         (WITHDRAWAL_REQUEST_TYPE, execution_requests.withdrawals),
+-         (CONSOLIDATION_REQUEST_TYPE, execution_requests.consolidations),
+-         (BUILDER_DEPOSIT_REQUEST_TYPE, execution_requests.builder_deposits),
+-         (BUILDER_EXIT_REQUEST_TYPE, execution_requests.builder_exits),
+-         (VALIDATOR_PQ_REGISTRATION_REQUEST_TYPE, execution_requests.validator_pq_registrations),
+-         (BUILDER_PQ_REGISTRATION_REQUEST_TYPE, execution_requests.builder_pq_registrations),
+-+        (VOLUNTARY_EXIT_REQUEST_TYPE, execution_requests.voluntary_exits),
+-+        (SWEEP_THRESHOLD_REQUEST_TYPE, execution_requests.sweep_thresholds),
+-     ]
+-
+-     return [
+-         request_type + ssz_serialize(request_data)
+-         for request_type, request_data in requests
+-         if len(request_data) != 0
+-     ]
+-```
+-
+-</details>
+-
+ ##### Modified `verify_execution_payload_envelope_signature`
+ 
+ *[Modified in Izar:EIP8530]*
+@@ -3592,50 +3672,56 @@ def process_attestation(
+ 
+ ###### Modified `process_deposit_request`
+ 
+-*[Modified in Izar:EIP8530]*
+-
+-*Note*: A deposit request that names a BLS public key is ignored, and its amount
+-is not credited, including one from the last payload before the upgrade, which
+-is applied after it. Only deposits already pending at the upgrade can name a BLS
+-public key, see `compute_pending_deposits`.
++Izar applies no EIP-6110 deposit request, regardless of the public key
++representation. The original list remains part of a full Heze parent's
++commitment. Existing pending deposits retain their processing rules.
+ 
+ ```python
+-def process_deposit_request(state: BeaconState, deposit_request: DepositRequest) -> None:
+-    # [New in Izar:EIP8530]
+-    if is_legacy_pubkey(deposit_request.pubkey):
+-        return
++def process_deposit_request(state: BeaconState, deposit_request: heze.DepositRequest) -> None:
++    pass
++```
++
++###### New `process_credential_deposit_request`
+ 
++The pending deposit carries the explicit threshold independently of the
++withdrawal credentials. These fixture rules use the existing Izar fallback to
++the maximum threshold for settings outside the permitted range or effective
++balance increment.
++
++```python
++def process_credential_deposit_request(state: BeaconState, request: DepositRequest) -> None:
+     state.pending_deposits.append(
+         PendingDeposit(
+-            pubkey=deposit_request.pubkey,
+-            withdrawal_credentials=deposit_request.withdrawal_credentials,
+-            amount=deposit_request.amount,
+-            signature=deposit_request.signature,
++            pubkey=Bytes48(XMSS_DEPOSIT_PREFIX + request.pubkey),
++            withdrawal_credentials=request.withdrawal_credentials,
++            amount=request.amount,
++            signature=Bytes96(request.vrf_material + bytes(56)),
+             slot=state.slot,
++            is_credential_deposit=Boolean(True),
++            sweep_threshold=request.sweep_threshold,
+         )
+     )
+ ```
+ 
+-<details>
+-<summary>Diff from Fulu</summary>
++###### New `process_credential_top_up_request`
+ 
+-```diff
+- def process_deposit_request(state: BeaconState, deposit_request: DepositRequest) -> None:
+-+    if is_legacy_pubkey(deposit_request.pubkey):
+-+        return
+-+
+-     state.pending_deposits.append(
+-         PendingDeposit(
+-             pubkey=deposit_request.pubkey,
+-             withdrawal_credentials=deposit_request.withdrawal_credentials,
+-             amount=deposit_request.amount,
+-             signature=deposit_request.signature,
+-             slot=state.slot,
+-         )
+-     )
+-```
++A key in the pending deposit queue alone is ineligible. When execution has
++already accepted payment for an unknown key, the CL drops the request without
++credit or refund. A queued top-up cannot recreate a removed validator.
+ 
+-</details>
++```python
++def process_credential_top_up_request(state: BeaconState, request: TopUpRequest) -> None:
++    if request.pubkey not in [validator.pubkey for validator in state.validators]:
++        return
++    state.pending_deposits.append(
++        PendingDeposit(
++            pubkey=Bytes48(XMSS_DEPOSIT_PREFIX + request.pubkey),
++            amount=request.amount,
++            slot=state.slot,
++            is_credential_top_up=Boolean(True),
++        )
++    )
++```
+ 
+ ###### Modified `get_validator_from_deposit`
+ 
+@@ -3649,14 +3735,17 @@ def get_validator_from_deposit(
+     vrf_root: VRFRoot,
+     withdrawal_credentials: Bytes32,
+     amount: Gwei,
++    requested_threshold: Gwei | None = None,
+ ) -> Validator:
+-    # [New in Izar:EIP8148:EIP8561]
+-    increments = bytes_to_uint16(withdrawal_credentials[1:3])
+-    requested_threshold = Gwei(increments) * EFFECTIVE_BALANCE_INCREMENT
++    if requested_threshold is None:
++        increments = bytes_to_uint16(withdrawal_credentials[1:3])
++        requested_threshold = Gwei(increments) * EFFECTIVE_BALANCE_INCREMENT
++
+     sweep_threshold = requested_threshold
+-    if requested_threshold < MIN_ACTIVATION_BALANCE:
+-        sweep_threshold = MAX_EFFECTIVE_BALANCE_IZAR
+-    if requested_threshold > MAX_EFFECTIVE_BALANCE_IZAR:
++    if (
++        not MIN_ACTIVATION_BALANCE <= sweep_threshold <= MAX_EFFECTIVE_BALANCE_IZAR
++        or sweep_threshold % EFFECTIVE_BALANCE_INCREMENT != 0
++    ):
+         sweep_threshold = MAX_EFFECTIVE_BALANCE_IZAR
+ 
+     validator = Validator(
+@@ -3685,51 +3774,6 @@ def get_validator_from_deposit(
+     return validator
+ ```
+ 
+-<details>
+-<summary>Diff from Electra</summary>
+-
+-```diff
+- def get_validator_from_deposit(
+--    pubkey: BLSPubkey, withdrawal_credentials: Bytes32, amount: Gwei
+-+    pubkey: XMSSPubkey,
+-+    vrf_root: VRFRoot,
+-+    withdrawal_credentials: Bytes32,
+-+    amount: Gwei,
+- ) -> Validator:
+-+    increments = bytes_to_uint16(withdrawal_credentials[1:3])
+-+    requested_threshold = Gwei(increments) * EFFECTIVE_BALANCE_INCREMENT
+-+    sweep_threshold = requested_threshold
+-+    if requested_threshold < MIN_ACTIVATION_BALANCE:
+-+        sweep_threshold = MAX_EFFECTIVE_BALANCE_IZAR
+-+    if requested_threshold > MAX_EFFECTIVE_BALANCE_IZAR:
+-+        sweep_threshold = MAX_EFFECTIVE_BALANCE_IZAR
+-+
+-     validator = Validator(
+-+        version=Uint8(0),
+-         pubkey=pubkey,
+--        withdrawal_credentials=withdrawal_credentials,
+-+        vrf_root=vrf_root,
+-+        execution_address=ExecutionAddress(withdrawal_credentials[12:]),
+-+        max_effective_balance=sweep_threshold,
+-         effective_balance=Gwei(0),
+-         slashed=Boolean(False),
+-         activation_eligibility_epoch=FAR_FUTURE_EPOCH,
+-         activation_epoch=FAR_FUTURE_EPOCH,
+-         exit_epoch=FAR_FUTURE_EPOCH,
+-         withdrawable_epoch=FAR_FUTURE_EPOCH,
+-     )
+-
+--    max_effective_balance = get_max_effective_balance(validator)
+-     validator.effective_balance = min(
+--        amount - amount % EFFECTIVE_BALANCE_INCREMENT, max_effective_balance
+-+        amount - amount % EFFECTIVE_BALANCE_INCREMENT, validator.max_effective_balance
+-     )
+-
+-     return validator
+-```
+-
+-</details>
+-
+ ###### Modified `add_validator_to_registry`
+ 
+ *[Modified in Izar:EIP8530]*
+@@ -3743,10 +3787,12 @@ def add_validator_to_registry(
+     vrf_root: VRFRoot,
+     withdrawal_credentials: Bytes32,
+     amount: Gwei,
++    requested_threshold: Gwei | None = None,
+ ) -> None:
+     index = get_index_for_new_validator(state)
+-    # [Modified in Izar:EIP8530]
+-    validator = get_validator_from_deposit(pubkey, vrf_root, withdrawal_credentials, amount)
++    validator = get_validator_from_deposit(
++        pubkey, vrf_root, withdrawal_credentials, amount, requested_threshold
++    )
+     set_or_append_list(state.validators, index, validator)
+     set_or_append_list(state.balances, index, amount)
+     set_or_append_list(state.previous_epoch_participation, index, ParticipationFlags(0b0000_0000))
+@@ -3754,30 +3800,6 @@ def add_validator_to_registry(
+     set_or_append_list(state.inactivity_scores, index, Uint64(0))
+ ```
+ 
+-<details>
+-<summary>Diff from Electra</summary>
+-
+-```diff
+- def add_validator_to_registry(
+--    state: BeaconState, pubkey: BLSPubkey, withdrawal_credentials: Bytes32, amount: Gwei
+-+    state: BeaconState,
+-+    pubkey: XMSSPubkey,
+-+    vrf_root: VRFRoot,
+-+    withdrawal_credentials: Bytes32,
+-+    amount: Gwei,
+- ) -> None:
+-     index = get_index_for_new_validator(state)
+--    validator = get_validator_from_deposit(pubkey, withdrawal_credentials, amount)
+-+    validator = get_validator_from_deposit(pubkey, vrf_root, withdrawal_credentials, amount)
+-     set_or_append_list(state.validators, index, validator)
+-     set_or_append_list(state.balances, index, amount)
+-     set_or_append_list(state.previous_epoch_participation, index, ParticipationFlags(0b0000_0000))
+-     set_or_append_list(state.current_epoch_participation, index, ParticipationFlags(0b0000_0000))
+-     set_or_append_list(state.inactivity_scores, index, Uint64(0))
+-```
+-
+-</details>
+-
+ ##### Builder deposit requests
+ 
+ ###### Modified `add_builder_to_registry`
+@@ -3837,6 +3859,32 @@ def add_builder_to_registry(
+ 
+ </details>
+ 
++###### New `process_pq_builder_deposit_request`
++
++The execution layer admits the role-bound builder receipt only after enablement
++and validates payment and proof. This request may create a fresh builder. An
++existing key receives no credit or change of controller through this handler,
++including when its builder has exited. The existing EIP-8282 fixture paths
++retain their behavior while the cutoff and top-up policy remain open.
++
++```python
++def process_pq_builder_deposit_request(
++    state: BeaconState, request: PQBuilderDepositRequest
++) -> None:
++    if request.controller == ExecutionAddress() or request.amount == 0:
++        return
++    if any(builder.pubkey == request.pubkey for builder in state.builders):
++        return
++    add_builder_to_registry(
++        state,
++        request.pubkey,
++        PAYLOAD_BUILDER_VERSION,
++        request.controller,
++        request.amount,
++        state.slot,
++    )
++```
++
+ ###### Modified `process_builder_deposit_request`
+ 
+ *[Modified in Izar:EIP8530]*
+@@ -4377,6 +4425,34 @@ def process_set_sweep_threshold_request(
+ 
+ #### Parent execution payload
+ 
++##### New `validate_pq_builder_funding_cap`
++
++```python
++def validate_pq_builder_funding_cap(requests: ExecutionRequests | ParentExecutionRequests) -> None:
++    count = len(requests.pq_builder_deposits) + len(requests.pq_builder_top_ups)
++    assert count <= MAX_PQ_BUILDER_FUNDING_REQUESTS_PER_BLOCK
++```
++
++##### New `get_pq_builder_top_up_index`
++
++An accepted paid top-up with no eligible matching builder receives no consensus
++credit or refund. The principal remains in the deposit contract. A reverted
++execution transaction emits no request. The fixture leaves EL admission and the
++disposition of queued EIP-8282 funding separate.
++
++```python
++def get_pq_builder_top_up_index(
++    state: BeaconState, request: PQBuilderTopUpRequest
++) -> BuilderIndex | None:
++    if request.controller == ExecutionAddress() or request.amount == 0:
++        return None
++    for index, builder in enumerate(state.builders):
++        if builder.pubkey == request.pubkey and builder.execution_address == request.controller:
++            if is_active_builder(state, BuilderIndex(index)):
++                return BuilderIndex(index)
++    return None
++```
++
+ ##### Modified `apply_parent_execution_payload`
+ 
+ *[Modified in Izar:EIP8148:EIP8530:EIP8531]*
+@@ -4384,8 +4460,17 @@ def process_set_sweep_threshold_request(
+ ```python
+ def apply_parent_execution_payload(
+     state: BeaconState,
+-    requests: ExecutionRequests,
++    requests: ParentExecutionRequests | ExecutionRequests | heze.ExecutionRequests,
+ ) -> None:
++    if not isinstance(requests, ParentExecutionRequests):
++        requests = get_parent_execution_requests(requests)
++
++    validate_pq_builder_funding_cap(requests)
++    eligible_top_ups = [
++        (request, get_pq_builder_top_up_index(state, request))
++        for request in requests.pq_builder_top_ups
++    ]
++
+     parent_bid = state.latest_execution_payload_bid
+     parent_slot = state.latest_block_header.slot
+     parent_epoch = compute_epoch_at_slot(parent_slot)
+@@ -4415,7 +4500,7 @@ def apply_parent_execution_payload(
+         for operation in operations:
+             fn(state, operation)
+ 
+-    for_ops(requests.deposits, process_deposit_request)
++    # Historical EIP-6110 deposits are committed but never applied in Izar.
+     for_ops(requests.withdrawals, process_withdrawal_request)
+     for_ops(requests.consolidations, process_consolidation_request)
+     for_ops(requests.builder_deposits, process_builder_deposit_request)
+@@ -4428,66 +4513,29 @@ def apply_parent_execution_payload(
+     for_ops(requests.voluntary_exits, process_voluntary_exit_request)
+     # [New in Izar:EIP8148]
+     for_ops(requests.sweep_thresholds, process_set_sweep_threshold_request)
++    for_ops(requests.credential_deposits, process_credential_deposit_request)
++    for_ops(requests.credential_top_ups, process_credential_top_up_request)
++    for_ops(requests.pq_builder_deposits, process_pq_builder_deposit_request)
++    for request, index in eligible_top_ups:
++        if index is None:
++            continue
++        current_index = get_pq_builder_top_up_index(state, request)
++        if current_index is not None and current_index == index:
++            state.builders[index].balance += request.amount
+ 
+     # Update parent payload availability and latest block hash
+     state.execution_payload_availability[parent_slot % SLOTS_PER_HISTORICAL_ROOT] = Boolean(True)
+     state.latest_block_hash = parent_bid.block_hash
+ ```
+ 
+-<details>
+-<summary>Diff from Heze</summary>
+-
+-```diff
+- def apply_parent_execution_payload(
+-     state: BeaconState,
+-     requests: ExecutionRequests,
+- ) -> None:
+-     parent_bid = state.latest_execution_payload_bid
+-     parent_slot = state.latest_block_header.slot
+-     parent_epoch = compute_epoch_at_slot(parent_slot)
+-
+-     if parent_epoch == get_current_epoch(state):
+-         payment_index = SLOTS_PER_EPOCH + parent_slot % SLOTS_PER_EPOCH
+-         settle_builder_payment(state, payment_index)
+-     elif parent_epoch == get_previous_epoch(state):
+-         payment_index = parent_slot % SLOTS_PER_EPOCH
+-         settle_builder_payment(state, payment_index)
+-     elif parent_bid.value > 0:
+-         state.builder_pending_withdrawals.append(
+-             BuilderPendingWithdrawal(
+-                 fee_recipient=parent_bid.fee_recipient,
+-                 amount=parent_bid.value,
+-                 builder_index=parent_bid.builder_index,
+-             )
+-         )
+-
+-     def for_ops(operations: Sequence[Any], fn: Callable[[BeaconState, Any], None]) -> None:
+-         for operation in operations:
+-             fn(state, operation)
+-
+-     for_ops(requests.deposits, process_deposit_request)
+-     for_ops(requests.withdrawals, process_withdrawal_request)
+-     for_ops(requests.consolidations, process_consolidation_request)
+-     for_ops(requests.builder_deposits, process_builder_deposit_request)
+-     for_ops(requests.builder_exits, process_builder_exit_request)
+--    for_ops(requests.validator_pq_registrations, process_validator_pq_registration_request)
+--    for_ops(requests.builder_pq_registrations, process_builder_pq_registration_request)
+-+    for_ops(requests.voluntary_exits, process_voluntary_exit_request)
+-+    for_ops(requests.sweep_thresholds, process_set_sweep_threshold_request)
+-
+-     state.execution_payload_availability[parent_slot % SLOTS_PER_HISTORICAL_ROOT] = Boolean(True)
+-     state.latest_block_hash = parent_bid.block_hash
+-```
+-
+-</details>
+-
+ ##### Modified `process_parent_execution_payload`
+ 
+ *[Modified in Izar:EIP8148:EIP8530:EIP8531]*
+ 
+ *Note*: The bid of a full parent from before the fork commits to the Heze
+ `ExecutionRequests`, so the parent's execution requests are checked against that
+-type.
++type. Verify the original commitment, including the retired lists, before
++applying the retained operations.
+ 
+ ```python
+ def process_parent_execution_payload(state: BeaconState, block: BeaconBlock) -> None:
+@@ -4497,7 +4545,7 @@ def process_parent_execution_payload(state: BeaconState, block: BeaconBlock) ->
+ 
+     if bid.parent_block_hash != parent_bid.block_hash:
+         # Parent was EMPTY -- no execution requests expected
+-        assert requests == ExecutionRequests.empty()
++        assert requests == ParentExecutionRequests.empty()
+         return
+ 
+     # [Modified in Izar:EIP8530]
+@@ -4508,49 +4556,15 @@ def process_parent_execution_payload(state: BeaconState, block: BeaconBlock) ->
+         # [New in Izar:EIP8148]
+         assert len(requests.sweep_thresholds) == 0
+         # [Modified in Izar:EIP8530]
++        assert len(requests.credential_deposits) == 0
++        assert len(requests.credential_top_ups) == 0
++        assert len(requests.pq_builder_deposits) == 0
++        assert len(requests.pq_builder_top_ups) == 0
+         requests_root = compute_pre_fork_execution_requests_root(requests)
+     else:
+-        requests_root = hash_tree_root(requests)
++        requests_root = hash_tree_root(get_payload_execution_requests(requests))
+ 
+     # Parent was FULL -- verify the bid commitment and apply the payload
+     assert requests_root == parent_bid.execution_requests_root
+     apply_parent_execution_payload(state, requests)
+ ```
+-
+-<details>
+-<summary>Diff from Heze</summary>
+-
+-```diff
+- def process_parent_execution_payload(state: BeaconState, block: BeaconBlock) -> None:
+-     bid = block.body.signed_execution_payload_bid.message
+-     parent_bid = state.latest_execution_payload_bid
+-     requests = block.body.parent_execution_requests
+-
+-     if bid.parent_block_hash != parent_bid.block_hash:
+-         assert requests == ExecutionRequests.empty()
+-         return
+-
+--    if compute_epoch_at_slot(parent_bid.slot) < HEZE_FORK_EPOCH:
+--        assert len(requests.validator_pq_registrations) == 0
+--        assert len(requests.builder_pq_registrations) == 0
+--        requests_root = hash_tree_root(
+--            gloas.ExecutionRequests(
+--                deposits=requests.deposits,
+--                withdrawals=requests.withdrawals,
+--                consolidations=requests.consolidations,
+--                builder_deposits=requests.builder_deposits,
+--                builder_exits=requests.builder_exits,
+--            )
+--        )
+-+    if compute_epoch_at_slot(parent_bid.slot) < IZAR_FORK_EPOCH:
+-+        assert len(requests.voluntary_exits) == 0
+-+        assert len(requests.sweep_thresholds) == 0
+-+        requests_root = compute_pre_fork_execution_requests_root(requests)
+-     else:
+-         requests_root = hash_tree_root(requests)
+-
+-     assert requests_root == parent_bid.execution_requests_root
+-     apply_parent_execution_payload(state, requests)
+-```
+-
+-</details>
+diff --git a/specs/izar/validator.md b/specs/izar/validator.md
+index e83b2cd0655a797ecd8ad194ad71165cf1013e28..f08ca3c1dfc109b64ccf001b6f4c299b8e99b87d 100644
+--- a/specs/izar/validator.md
++++ b/specs/izar/validator.md
+@@ -551,12 +551,13 @@ zero bytes, and the `bid.value` MUST be zero. All other conditions on
+ 
+ *[Modified in Izar:EIP8530]*
+ 
+-When building on a full parent from before the fork,
+-`store.payloads[head.root].execution_requests` has the Heze `ExecutionRequests`
+-type. The proposer converts it to the Izar type by copying its request lists and
+-leaving the voluntary exit and sweep threshold request lists empty, both for
+-`parent_execution_requests` and for the call to `apply_parent_execution_payload`
+-in `prepare_execution_payload`.
++For a full parent, the proposer calls `get_parent_execution_requests` on the
++stored execution requests to fill the beacon block's
++`parent_execution_requests`. The helper keeps the Heze fields for a full Heze
++parent and the active Izar fields for a full Izar parent. For an empty parent
++use `ParentExecutionRequests.empty()`. The call to
++`apply_parent_execution_payload` in `prepare_execution_payload` converts stored
++execution requests with the same helper.
+ 
+ ##### Execution requests
+ 
+@@ -564,155 +565,35 @@ in `prepare_execution_payload`.
+ 
+ ```python
+ def get_execution_requests(execution_requests_list: Sequence[bytes]) -> ExecutionRequests:
+-    deposits = DepositRequests()
+-    withdrawals = WithdrawalRequests()
+-    consolidations = ConsolidationRequests()
+-    builder_deposits = BuilderDepositRequests()
+-    builder_exits = BuilderExitRequests()
+-    validator_pq_registrations = ValidatorPQRegistrationRequests()
+-    builder_pq_registrations = BuilderPQRegistrationRequests()
+-    # [New in Izar:EIP8531]
+-    voluntary_exits = VoluntaryExitRequests()
+-    # [New in Izar:EIP8148]
+-    sweep_thresholds = SweepThresholdRequests()
+-
+-    request_types = [
+-        DEPOSIT_REQUEST_TYPE,
+-        WITHDRAWAL_REQUEST_TYPE,
+-        CONSOLIDATION_REQUEST_TYPE,
+-        BUILDER_DEPOSIT_REQUEST_TYPE,
+-        BUILDER_EXIT_REQUEST_TYPE,
+-        VALIDATOR_PQ_REGISTRATION_REQUEST_TYPE,
+-        BUILDER_PQ_REGISTRATION_REQUEST_TYPE,
+-        # [New in Izar:EIP8531]
+-        VOLUNTARY_EXIT_REQUEST_TYPE,
+-        # [New in Izar:EIP8148]
+-        SWEEP_THRESHOLD_REQUEST_TYPE,
+-    ]
+-
++    request_fields = {
++        WITHDRAWAL_REQUEST_TYPE: "withdrawals",
++        CONSOLIDATION_REQUEST_TYPE: "consolidations",
++        BUILDER_DEPOSIT_REQUEST_TYPE: "builder_deposits",
++        BUILDER_EXIT_REQUEST_TYPE: "builder_exits",
++        VOLUNTARY_EXIT_REQUEST_TYPE: "voluntary_exits",
++        SWEEP_THRESHOLD_REQUEST_TYPE: "sweep_thresholds",
++        CREDENTIAL_DEPOSIT_REQUEST_TYPE: "deposits",
++        CREDENTIAL_TOP_UP_REQUEST_TYPE: "top_ups",
++        PQ_BUILDER_DEPOSIT_REQUEST_TYPE: "pq_builder_deposits",
++        PQ_BUILDER_TOP_UP_REQUEST_TYPE: "pq_builder_top_ups",
++    }
++    requests = ExecutionRequests()
+     prev_request_type = None
+     for request in execution_requests_list:
+-        request_type, request_data = request[0:1], request[1:]
+-
+-        # Check that the request type is valid
+-        assert request_type in request_types
+-        # Check that the request data is not empty
++        request_type, request_data = request[:1], request[1:]
++        assert request_type in request_fields
+         assert len(request_data) != 0
+-        # Check that requests are in strictly ascending order
+-        # Each successive type must be greater than the last with no duplicates
+         assert prev_request_type is None or prev_request_type < request_type
+         prev_request_type = request_type
+ 
+-        if request_type == DEPOSIT_REQUEST_TYPE:
+-            deposits = ssz_deserialize(DepositRequests, request_data)
+-        elif request_type == WITHDRAWAL_REQUEST_TYPE:
+-            withdrawals = ssz_deserialize(WithdrawalRequests, request_data)
+-        elif request_type == CONSOLIDATION_REQUEST_TYPE:
+-            consolidations = ssz_deserialize(ConsolidationRequests, request_data)
+-        elif request_type == BUILDER_DEPOSIT_REQUEST_TYPE:
+-            builder_deposits = ssz_deserialize(BuilderDepositRequests, request_data)
+-        elif request_type == BUILDER_EXIT_REQUEST_TYPE:
+-            builder_exits = ssz_deserialize(BuilderExitRequests, request_data)
+-        elif request_type == VALIDATOR_PQ_REGISTRATION_REQUEST_TYPE:
+-            validator_pq_registrations = ssz_deserialize(
+-                ValidatorPQRegistrationRequests, request_data
+-            )
+-        elif request_type == BUILDER_PQ_REGISTRATION_REQUEST_TYPE:
+-            builder_pq_registrations = ssz_deserialize(BuilderPQRegistrationRequests, request_data)
+-        # [New in Izar:EIP8531]
+-        elif request_type == VOLUNTARY_EXIT_REQUEST_TYPE:
+-            voluntary_exits = ssz_deserialize(VoluntaryExitRequests, request_data)
+-        # [New in Izar:EIP8148]
+-        elif request_type == SWEEP_THRESHOLD_REQUEST_TYPE:
+-            sweep_thresholds = ssz_deserialize(SweepThresholdRequests, request_data)
+-
+-    return ExecutionRequests(
+-        deposits=deposits,
+-        withdrawals=withdrawals,
+-        consolidations=consolidations,
+-        builder_deposits=builder_deposits,
+-        builder_exits=builder_exits,
+-        validator_pq_registrations=validator_pq_registrations,
+-        builder_pq_registrations=builder_pq_registrations,
+-        # [New in Izar:EIP8531]
+-        voluntary_exits=voluntary_exits,
+-        # [New in Izar:EIP8148]
+-        sweep_thresholds=sweep_thresholds,
+-    )
+-```
++        field = request_fields[request_type]
++        request_list_type = type(getattr(requests, field))
++        setattr(requests, field, ssz_deserialize(request_list_type, request_data))
+ 
+-<details>
+-<summary>Diff from Heze</summary>
+-
+-```diff
+- def get_execution_requests(execution_requests_list: Sequence[bytes]) -> ExecutionRequests:
+-     deposits = DepositRequests()
+-     withdrawals = WithdrawalRequests()
+-     consolidations = ConsolidationRequests()
+-     builder_deposits = BuilderDepositRequests()
+-     builder_exits = BuilderExitRequests()
+-     validator_pq_registrations = ValidatorPQRegistrationRequests()
+-     builder_pq_registrations = BuilderPQRegistrationRequests()
+-+    voluntary_exits = VoluntaryExitRequests()
+-+    sweep_thresholds = SweepThresholdRequests()
+-
+-     request_types = [
+-         DEPOSIT_REQUEST_TYPE,
+-         WITHDRAWAL_REQUEST_TYPE,
+-         CONSOLIDATION_REQUEST_TYPE,
+-         BUILDER_DEPOSIT_REQUEST_TYPE,
+-         BUILDER_EXIT_REQUEST_TYPE,
+-         VALIDATOR_PQ_REGISTRATION_REQUEST_TYPE,
+-         BUILDER_PQ_REGISTRATION_REQUEST_TYPE,
+-+        VOLUNTARY_EXIT_REQUEST_TYPE,
+-+        SWEEP_THRESHOLD_REQUEST_TYPE,
+-     ]
+-
+-     prev_request_type = None
+-     for request in execution_requests_list:
+-         request_type, request_data = request[0:1], request[1:]
+-
+-         assert request_type in request_types
+-         assert len(request_data) != 0
+-         assert prev_request_type is None or prev_request_type < request_type
+-         prev_request_type = request_type
+-
+-         if request_type == DEPOSIT_REQUEST_TYPE:
+-             deposits = ssz_deserialize(DepositRequests, request_data)
+-         elif request_type == WITHDRAWAL_REQUEST_TYPE:
+-             withdrawals = ssz_deserialize(WithdrawalRequests, request_data)
+-         elif request_type == CONSOLIDATION_REQUEST_TYPE:
+-             consolidations = ssz_deserialize(ConsolidationRequests, request_data)
+-         elif request_type == BUILDER_DEPOSIT_REQUEST_TYPE:
+-             builder_deposits = ssz_deserialize(BuilderDepositRequests, request_data)
+-         elif request_type == BUILDER_EXIT_REQUEST_TYPE:
+-             builder_exits = ssz_deserialize(BuilderExitRequests, request_data)
+-         elif request_type == VALIDATOR_PQ_REGISTRATION_REQUEST_TYPE:
+-             validator_pq_registrations = ssz_deserialize(
+-                 ValidatorPQRegistrationRequests, request_data
+-             )
+-         elif request_type == BUILDER_PQ_REGISTRATION_REQUEST_TYPE:
+-             builder_pq_registrations = ssz_deserialize(BuilderPQRegistrationRequests, request_data)
+-+        elif request_type == VOLUNTARY_EXIT_REQUEST_TYPE:
+-+            voluntary_exits = ssz_deserialize(VoluntaryExitRequests, request_data)
+-+        elif request_type == SWEEP_THRESHOLD_REQUEST_TYPE:
+-+            sweep_thresholds = ssz_deserialize(SweepThresholdRequests, request_data)
+-
+-     return ExecutionRequests(
+-         deposits=deposits,
+-         withdrawals=withdrawals,
+-         consolidations=consolidations,
+-         builder_deposits=builder_deposits,
+-         builder_exits=builder_exits,
+-         validator_pq_registrations=validator_pq_registrations,
+-         builder_pq_registrations=builder_pq_registrations,
+-+        voluntary_exits=voluntary_exits,
+-+        sweep_thresholds=sweep_thresholds,
+-     )
++    validate_pq_builder_funding_cap(requests)
++    return requests
+ ```
+ 
+-</details>
+-
+ #### Packaging into a `SignedBeaconBlock`
+ 
+ ##### State root
+diff --git a/tests/core/pyspec/eth_consensus_specs/test/electra/block_processing/test_process_deposit_request.py b/tests/core/pyspec/eth_consensus_specs/test/electra/block_processing/test_process_deposit_request.py
+index c0cdfc0f67c9993c6026dc67af0bfd296692e2ac..e2aa95dee13a2a7c0c5e0685506aa77ef7eee8ba 100644
+--- a/tests/core/pyspec/eth_consensus_specs/test/electra/block_processing/test_process_deposit_request.py
++++ b/tests/core/pyspec/eth_consensus_specs/test/electra/block_processing/test_process_deposit_request.py
+@@ -2,7 +2,6 @@ from eth_consensus_specs.test.context import (
+     always_bls,
+     spec_state_test,
+     with_all_phases_from_to,
+-    with_electra_and_later,
+     with_electra_only,
+ )
+ from eth_consensus_specs.test.helpers.constants import ELECTRA, HEZE, IZAR
+@@ -16,7 +15,7 @@ from eth_consensus_specs.test.helpers.deposits import (
+ )
+ 
+ 
+-@with_electra_and_later
++@with_all_phases_from_to(ELECTRA, IZAR)
+ @spec_state_test
+ def test_process_deposit_request_min_activation(spec, state):
+     # fresh deposit = next validator index = validator appended to registry
+@@ -30,7 +29,7 @@ def test_process_deposit_request_min_activation(spec, state):
+     assert_process_deposit_request(spec, state, pre_state, deposit_request=deposit_request)
+ 
+ 
+-@with_electra_and_later
++@with_all_phases_from_to(ELECTRA, IZAR)
+ @spec_state_test
+ def test_process_deposit_request_extra_gwei(spec, state):
+     """The deposit amount must be at least 1 ETH and must be a multiple of gwei."""
+@@ -44,7 +43,7 @@ def test_process_deposit_request_extra_gwei(spec, state):
+     assert_process_deposit_request(spec, state, pre_state, deposit_request=deposit_request)
+ 
+ 
+-@with_electra_and_later
++@with_all_phases_from_to(ELECTRA, IZAR)
+ @spec_state_test
+ def test_process_deposit_request_max_effective_balance_compounding(spec, state):
+     # fresh deposit = next validator index = validator appended to registry
+@@ -65,7 +64,7 @@ def test_process_deposit_request_max_effective_balance_compounding(spec, state):
+     assert_process_deposit_request(spec, state, pre_state, deposit_request=deposit_request)
+ 
+ 
+-@with_electra_and_later
++@with_all_phases_from_to(ELECTRA, IZAR)
+ @spec_state_test
+ def test_process_deposit_request_greater_than_max_effective_balance_compounding(spec, state):
+     validator_index = len(state.validators)
+@@ -88,7 +87,7 @@ def test_process_deposit_request_greater_than_max_effective_balance_compounding(
+     assert_process_deposit_request(spec, state, pre_state, deposit_request=deposit_request)
+ 
+ 
+-@with_electra_and_later
++@with_all_phases_from_to(ELECTRA, IZAR)
+ @spec_state_test
+ def test_process_deposit_request_top_up_min_activation(spec, state):
+     validator_index = 0
+@@ -103,7 +102,7 @@ def test_process_deposit_request_top_up_min_activation(spec, state):
+     assert_process_deposit_request(spec, state, pre_state, deposit_request=deposit_request)
+ 
+ 
+-@with_electra_and_later
++@with_all_phases_from_to(ELECTRA, IZAR)
+ @spec_state_test
+ def test_process_deposit_request_top_up_still_less_than_min_activation(spec, state):
+     validator_index = 0
+@@ -144,7 +143,7 @@ def test_process_deposit_request_top_up_max_effective_balance_compounding(spec,
+     assert_process_deposit_request(spec, state, pre_state, deposit_request=deposit_request)
+ 
+ 
+-@with_electra_and_later
++@with_all_phases_from_to(ELECTRA, IZAR)
+ @spec_state_test
+ @always_bls
+ def test_process_deposit_request_invalid_sig(spec, state):
+@@ -159,7 +158,7 @@ def test_process_deposit_request_invalid_sig(spec, state):
+     assert_process_deposit_request(spec, state, pre_state, deposit_request=deposit_request)
+ 
+ 
+-@with_electra_and_later
++@with_all_phases_from_to(ELECTRA, IZAR)
+ @spec_state_test
+ @always_bls
+ def test_process_deposit_request_top_up_invalid_sig(spec, state):
+@@ -222,7 +221,7 @@ def test_process_deposit_request_set_start_index_only_once(spec, state):
+     )
+ 
+ 
+-@with_electra_and_later
++@with_all_phases_from_to(ELECTRA, IZAR)
+ @spec_state_test
+ def test_process_deposit_request_eth1_credentials(spec, state):
+     """
+@@ -262,7 +261,7 @@ def test_process_deposit_request_eth1_credentials(spec, state):
+     )
+ 
+ 
+-@with_electra_and_later
++@with_all_phases_from_to(ELECTRA, IZAR)
+ @spec_state_test
+ def test_process_deposit_request_pending_deposit_slot_binding(spec, state):
+     """
+@@ -298,7 +297,7 @@ def test_process_deposit_request_pending_deposit_slot_binding(spec, state):
+     )
+ 
+ 
+-@with_electra_and_later
++@with_all_phases_from_to(ELECTRA, IZAR)
+ @spec_state_test
+ def test_process_deposit_request_undefined_credential_prefix(spec, state):
+     """
+diff --git a/tests/core/pyspec/eth_consensus_specs/test/electra/unittests/test_execution_requests.py b/tests/core/pyspec/eth_consensus_specs/test/electra/unittests/test_execution_requests.py
+index cea0f019dab312d5281b5b8d4f3ff264a2aa7f88..7f320d6a3633d66c23da99c25e5be57117c32146 100644
+--- a/tests/core/pyspec/eth_consensus_specs/test/electra/unittests/test_execution_requests.py
++++ b/tests/core/pyspec/eth_consensus_specs/test/electra/unittests/test_execution_requests.py
+@@ -2,8 +2,10 @@ from eth_consensus_specs.test.context import (
+     expect_assertion_error,
+     single_phase,
+     spec_test,
++    with_all_phases_from_to,
+     with_electra_and_later,
+ )
++from eth_consensus_specs.test.helpers.constants import ELECTRA, IZAR
+ 
+ 
+ @with_electra_and_later
+@@ -16,7 +18,7 @@ def test_requests_serialization_round_trip__empty(spec):
+     assert deserialized_execution_requests == execution_requests
+ 
+ 
+-@with_electra_and_later
++@with_all_phases_from_to(ELECTRA, IZAR)
+ @spec_test
+ @single_phase
+ def test_requests_serialization_round_trip__one_request(spec):
+@@ -28,7 +30,7 @@ def test_requests_serialization_round_trip__one_request(spec):
+     assert deserialized_execution_requests == execution_requests
+ 
+ 
+-@with_electra_and_later
++@with_all_phases_from_to(ELECTRA, IZAR)
+ @spec_test
+ @single_phase
+ def test_requests_serialization_round_trip__multiple_requests(spec):
+@@ -42,7 +44,7 @@ def test_requests_serialization_round_trip__multiple_requests(spec):
+     assert deserialized_execution_requests == execution_requests
+ 
+ 
+-@with_electra_and_later
++@with_all_phases_from_to(ELECTRA, IZAR)
+ @spec_test
+ @single_phase
+ def test_requests_serialization_round_trip__one_request_with_real_data(spec):
+diff --git a/tests/core/pyspec/eth_consensus_specs/test/gloas/block_processing/test_process_deposit_request.py b/tests/core/pyspec/eth_consensus_specs/test/gloas/block_processing/test_process_deposit_request.py
+index 64409b0bebd39f0d4c9eb0bfa3527be03d427329..03e4db8c7d4e3e5230a218e68620d9835b61583a 100644
+--- a/tests/core/pyspec/eth_consensus_specs/test/gloas/block_processing/test_process_deposit_request.py
++++ b/tests/core/pyspec/eth_consensus_specs/test/gloas/block_processing/test_process_deposit_request.py
+@@ -1,4 +1,5 @@
+-from eth_consensus_specs.test.context import spec_state_test, with_gloas_and_later
++from eth_consensus_specs.test.context import spec_state_test, with_all_phases_from_to
++from eth_consensus_specs.test.helpers.constants import GLOAS, IZAR
+ from eth_consensus_specs.test.helpers.deposit_requests import (
+     assert_process_deposit_request,
+     prepare_process_deposit_request,
+@@ -13,7 +14,7 @@ from eth_consensus_specs.test.helpers.deposit_requests import (
+ #
+ 
+ 
+-@with_gloas_and_later
++@with_all_phases_from_to(GLOAS, IZAR)
+ @spec_state_test
+ def test_process_deposit_request__builder_credentials_queued(spec, state):
+     """
+@@ -52,7 +53,7 @@ def test_process_deposit_request__builder_credentials_queued(spec, state):
+     )
+ 
+ 
+-@with_gloas_and_later
++@with_all_phases_from_to(GLOAS, IZAR)
+ @spec_state_test
+ def test_process_deposit_request__builder_pubkey_queued(spec, state):
+     """
+@@ -94,7 +95,7 @@ def test_process_deposit_request__builder_pubkey_queued(spec, state):
+     assert state.builders[0] == pre_state.builders[0]
+ 
+ 
+-@with_gloas_and_later
++@with_all_phases_from_to(GLOAS, IZAR)
+ @spec_state_test
+ def test_process_deposit_request__builder_pubkey_validator_credentials(spec, state):
+     """
+diff --git a/tests/core/pyspec/eth_consensus_specs/test/gloas/block_processing/test_process_parent_execution_payload.py b/tests/core/pyspec/eth_consensus_specs/test/gloas/block_processing/test_process_parent_execution_payload.py
+index 780a6ee7d75e1b90e5fde27ff88314d05b692612..9bc7bad47c90f6686a2365379991d0b5abca40d9 100644
+--- a/tests/core/pyspec/eth_consensus_specs/test/gloas/block_processing/test_process_parent_execution_payload.py
++++ b/tests/core/pyspec/eth_consensus_specs/test/gloas/block_processing/test_process_parent_execution_payload.py
+@@ -13,7 +13,10 @@ from eth_consensus_specs.test.helpers.deposits import (
+     make_withdrawal_credentials,
+     prepare_deposit_request,
+ )
+-from eth_consensus_specs.test.helpers.execution_requests import get_non_empty_execution_requests
++from eth_consensus_specs.test.helpers.execution_requests import (
++    carry_parent_execution_requests,
++    get_non_empty_execution_requests,
++)
+ from eth_consensus_specs.test.helpers.forks import is_post_izar
+ from eth_consensus_specs.test.helpers.keys import (
+     get_deposit_pubkey,
+@@ -151,7 +154,9 @@ def test_process_parent_execution_payload__empty_parent_requires_empty_requests(
+     )
+     assert not is_parent_block_full
+ 
+-    block.body.parent_execution_requests = get_non_empty_execution_requests(spec)
++    block.body.parent_execution_requests = carry_parent_execution_requests(
++        spec, get_non_empty_execution_requests(spec)
++    )
+ 
+     spec.process_slots(state, block.slot)
+     yield from run_parent_execution_payload_processing(spec, state, block, valid=False)
+@@ -285,7 +290,7 @@ def test_process_parent_execution_payload__full_parent_with_execution_requests(s
+     deposit_request = requests.deposits[0]
+ 
+     block = build_empty_block_for_next_slot(spec, state)
+-    block.body.parent_execution_requests = requests
++    block.body.parent_execution_requests = carry_parent_execution_requests(spec, requests)
+     pre_pending_deposits_len = len(state.pending_deposits)
+     pre_pending_partial_withdrawals_len = len(state.pending_partial_withdrawals)
+     pre_pending_consolidations_len = len(state.pending_consolidations)
+@@ -314,7 +319,7 @@ def test_process_parent_execution_payload__full_parent_with_execution_requests(s
+         assert post_v.withdrawal_credentials == pre_v.withdrawal_credentials
+ 
+ 
+-@with_gloas_and_later
++@with_all_phases_from_to(GLOAS, IZAR)
+ @spec_state_test
+ def test_process_parent_execution_payload__builder_credential_deposits_queued(spec, state):
+     """
+@@ -359,7 +364,7 @@ def test_process_parent_execution_payload__builder_credential_deposits_queued(sp
+     _commit_parent_requests(spec, state, requests)
+ 
+     block = build_empty_block_for_next_slot(spec, state)
+-    block.body.parent_execution_requests = requests
++    block.body.parent_execution_requests = carry_parent_execution_requests(spec, requests)
+     pre_pending_deposits_len = len(state.pending_deposits)
+     pre_builder_count = len(state.builders)
+ 
+@@ -489,7 +494,7 @@ def test_process_parent_execution_payload__older_than_previous_epoch_builder_exi
+     spec.process_slots(state, 2 * spec.SLOTS_PER_EPOCH)
+     state.finalized_checkpoint.epoch = spec.Epoch(1)
+     block = build_empty_block_for_next_slot(spec, state)
+-    block.body.parent_execution_requests = requests
++    block.body.parent_execution_requests = carry_parent_execution_requests(spec, requests)
+     spec.process_slots(state, block.slot)
+ 
+     assert spec.compute_epoch_at_slot(parent_bid.slot) < spec.get_previous_epoch(state)
+@@ -536,7 +541,7 @@ def test_process_parent_execution_payload__older_than_previous_epoch_builder_exi
+     spec.process_slots(state, 2 * spec.SLOTS_PER_EPOCH)
+     state.finalized_checkpoint.epoch = spec.Epoch(1)
+     block = build_empty_block_for_next_slot(spec, state)
+-    block.body.parent_execution_requests = requests
++    block.body.parent_execution_requests = carry_parent_execution_requests(spec, requests)
+     spec.process_slots(state, block.slot)
+ 
+     assert spec.is_active_builder(state, builder_index)
+@@ -593,7 +598,7 @@ def test_process_parent_execution_payload__new_builder_does_not_reuse_topped_up_
+     _commit_parent_requests(spec, state, requests)
+ 
+     block = build_empty_block_for_next_slot(spec, state)
+-    block.body.parent_execution_requests = requests
++    block.body.parent_execution_requests = carry_parent_execution_requests(spec, requests)
+ 
+     spec.process_slots(state, block.slot)
+     yield from run_parent_execution_payload_processing(spec, state, block)
+@@ -667,7 +672,7 @@ def test_process_parent_execution_payload__duplicate_new_builder_after_slot_reus
+     _commit_parent_requests(spec, state, requests)
+ 
+     block = build_empty_block_for_next_slot(spec, state)
+-    block.body.parent_execution_requests = requests
++    block.body.parent_execution_requests = carry_parent_execution_requests(spec, requests)
+ 
+     spec.process_slots(state, block.slot)
+     yield from run_parent_execution_payload_processing(spec, state, block)
+@@ -714,7 +719,7 @@ def test_process_parent_execution_payload__builder_exit_request(spec, state):
+     _commit_parent_requests(spec, state, requests)
+ 
+     block = build_empty_block_for_next_slot(spec, state)
+-    block.body.parent_execution_requests = requests
++    block.body.parent_execution_requests = carry_parent_execution_requests(spec, requests)
+ 
+     spec.process_slots(state, block.slot)
+     current_epoch = spec.get_current_epoch(state)
+@@ -727,7 +732,7 @@ def test_process_parent_execution_payload__builder_exit_request(spec, state):
+     assert state.builders[builder_index].withdrawable_epoch == expected_withdrawable
+ 
+ 
+-@with_gloas_and_later
++@with_all_phases_from_to(GLOAS, IZAR)
+ @spec_state_test
+ def test_deposit_requests_greater_than_electra_max(spec, state):
+     requests = spec.ExecutionRequests(
+@@ -738,7 +743,7 @@ def test_deposit_requests_greater_than_electra_max(spec, state):
+     _commit_parent_requests(spec, state, requests)
+ 
+     block = build_empty_block_for_next_slot(spec, state)
+-    block.body.parent_execution_requests = requests
++    block.body.parent_execution_requests = carry_parent_execution_requests(spec, requests)
+ 
+     spec.process_slots(state, block.slot)
+     yield from run_parent_execution_payload_processing(spec, state, block)
+@@ -755,7 +760,7 @@ def test_max_withdrawal_requests(spec, state):
+     _commit_parent_requests(spec, state, requests)
+ 
+     block = build_empty_block_for_next_slot(spec, state)
+-    block.body.parent_execution_requests = requests
++    block.body.parent_execution_requests = carry_parent_execution_requests(spec, requests)
+ 
+     spec.process_slots(state, block.slot)
+     yield from run_parent_execution_payload_processing(spec, state, block)
+@@ -772,7 +777,7 @@ def test_max_consolidation_requests(spec, state):
+     _commit_parent_requests(spec, state, requests)
+ 
+     block = build_empty_block_for_next_slot(spec, state)
+-    block.body.parent_execution_requests = requests
++    block.body.parent_execution_requests = carry_parent_execution_requests(spec, requests)
+ 
+     spec.process_slots(state, block.slot)
+     yield from run_parent_execution_payload_processing(spec, state, block)
+@@ -789,7 +794,7 @@ def test_max_builder_deposit_requests(spec, state):
+     _commit_parent_requests(spec, state, requests)
+ 
+     block = build_empty_block_for_next_slot(spec, state)
+-    block.body.parent_execution_requests = requests
++    block.body.parent_execution_requests = carry_parent_execution_requests(spec, requests)
+ 
+     spec.process_slots(state, block.slot)
+     yield from run_parent_execution_payload_processing(spec, state, block)
+@@ -806,7 +811,7 @@ def test_max_builder_exit_requests(spec, state):
+     _commit_parent_requests(spec, state, requests)
+ 
+     block = build_empty_block_for_next_slot(spec, state)
+-    block.body.parent_execution_requests = requests
++    block.body.parent_execution_requests = carry_parent_execution_requests(spec, requests)
+ 
+     spec.process_slots(state, block.slot)
+     yield from run_parent_execution_payload_processing(spec, state, block)
+diff --git a/tests/core/pyspec/eth_consensus_specs/test/gloas/fork_choice/test_deposit_with_reorg.py b/tests/core/pyspec/eth_consensus_specs/test/gloas/fork_choice/test_deposit_with_reorg.py
+index 1a4a8977e81ac02a7882394df90cff6a310b5fd6..6ad06602048aa7a2e0c6951d4dfa3cbf5db1cc86 100644
+--- a/tests/core/pyspec/eth_consensus_specs/test/gloas/fork_choice/test_deposit_with_reorg.py
++++ b/tests/core/pyspec/eth_consensus_specs/test/gloas/fork_choice/test_deposit_with_reorg.py
+@@ -1,14 +1,12 @@
+ from eth_consensus_specs.test.context import (
+     spec_state_test,
+-    with_all_phases_from_to,
++    with_gloas_and_later,
+     with_presets,
+ )
+ from eth_consensus_specs.test.helpers.block import (
+     build_empty_block_for_next_slot,
+ )
+ from eth_consensus_specs.test.helpers.constants import (
+-    GLOAS,
+-    IZAR,
+     MINIMAL,
+ )
+ from eth_consensus_specs.test.helpers.deposits import (
+@@ -24,7 +22,7 @@ from eth_consensus_specs.test.helpers.fork_choice import (
+     get_genesis_forkchoice_store_and_block,
+     tick_and_add_block,
+ )
+-from eth_consensus_specs.test.helpers.forks import is_post_heze
++from eth_consensus_specs.test.helpers.forks import is_post_heze, is_post_izar
+ from eth_consensus_specs.test.helpers.keys import get_deposit_pubkey
+ from eth_consensus_specs.test.helpers.state import (
+     next_slot,
+@@ -32,7 +30,7 @@ from eth_consensus_specs.test.helpers.state import (
+ )
+ 
+ 
+-@with_all_phases_from_to(GLOAS, IZAR)
++@with_gloas_and_later
+ @spec_state_test
+ @with_presets([MINIMAL], reason="too slow")
+ def test_new_validator_deposit_with_multiple_epoch_transitions(spec, state):
+@@ -54,9 +52,21 @@ def test_new_validator_deposit_with_multiple_epoch_transitions(spec, state):
+     deposit_request = prepare_deposit_request(
+         spec, len(state.validators), spec.MIN_ACTIVATION_BALANCE, signed=True
+     )
+-    execution_requests = spec.ExecutionRequests(
+-        deposits=spec.DepositRequests.of(deposit_request),
+-    )
++    if is_post_izar(spec):
++        credential_deposit = spec.DepositRequest(
++            pubkey=deposit_request.pubkey[8:],
++            vrf_material=deposit_request.signature[:40],
++            withdrawal_credentials=deposit_request.withdrawal_credentials,
++            sweep_threshold=spec.MIN_ACTIVATION_BALANCE,
++            amount=deposit_request.amount,
++        )
++        execution_requests = spec.ExecutionRequests(
++            deposits=spec.DepositRequests.of(credential_deposit),
++        )
++    else:
++        execution_requests = spec.ExecutionRequests(
++            deposits=spec.DepositRequests.of(deposit_request),
++        )
+ 
+     # Build the deposit block
+     deposit_block = build_empty_block_for_next_slot(spec, state)
+@@ -84,20 +94,21 @@ def test_new_validator_deposit_with_multiple_epoch_transitions(spec, state):
+     # Build the child block that carries parent_execution_requests
+     child_block = build_empty_block_for_next_slot(spec, state)
+     child_block.body.signed_execution_payload_bid.message.parent_block_hash = deposit_bid.block_hash
+-    child_block.body.parent_execution_requests = execution_requests
++    child_block.body.parent_execution_requests = (
++        spec.get_parent_execution_requests(execution_requests)
++        if is_post_izar(spec)
++        else execution_requests
++    )
+     signed_child_block = state_transition_and_sign_block(spec, state, child_block)
+ 
+     yield from tick_and_add_block(spec, store, signed_child_block, test_steps)
+ 
+-    # Build the expected pending deposit
+-    pending_deposit = spec.PendingDeposit(
+-        pubkey=deposit_request.pubkey,
+-        withdrawal_credentials=deposit_request.withdrawal_credentials,
+-        amount=deposit_request.amount,
+-        signature=deposit_request.signature,
+-        slot=child_block.slot,
+-    )
+-    assert list(state.pending_deposits) == [pending_deposit]
++    assert len(state.pending_deposits) == 1
++    pending_deposit = state.pending_deposits[0].copy()
++    assert pending_deposit.pubkey == deposit_request.pubkey
++    assert pending_deposit.amount == deposit_request.amount
++    assert pending_deposit.withdrawal_credentials == deposit_request.withdrawal_credentials
++    assert pending_deposit.slot == child_block.slot
+ 
+     # (2) finalize and process pending deposit on one fork
+     slots = 4 * spec.SLOTS_PER_EPOCH - state.slot
+@@ -111,7 +122,11 @@ def test_new_validator_deposit_with_multiple_epoch_transitions(spec, state):
+     assert post_state.validators[len(post_state.validators) - 1].pubkey == get_deposit_pubkey(
+         spec, pending_deposit.pubkey, pending_deposit.withdrawal_credentials
+     )
+-    assert new_validator.withdrawal_credentials == pending_deposit.withdrawal_credentials
++    if is_post_izar(spec):
++        assert new_validator.execution_address == pending_deposit.withdrawal_credentials[12:]
++        assert new_validator.max_effective_balance == spec.MIN_ACTIVATION_BALANCE
++    else:
++        assert new_validator.withdrawal_credentials == pending_deposit.withdrawal_credentials
+ 
+     # (3) create a conflicting block that triggers deposit processing on another fork
+     prev_epoch_ancestor = store.blocks[latest_block.message.parent_root]
+@@ -140,6 +155,10 @@ def test_new_validator_deposit_with_multiple_epoch_transitions(spec, state):
+     assert post_state.validators[len(post_state.validators) - 1].pubkey == get_deposit_pubkey(
+         spec, pending_deposit.pubkey, pending_deposit.withdrawal_credentials
+     )
+-    assert new_validator.withdrawal_credentials == pending_deposit.withdrawal_credentials
++    if is_post_izar(spec):
++        assert new_validator.execution_address == pending_deposit.withdrawal_credentials[12:]
++        assert new_validator.max_effective_balance == spec.MIN_ACTIVATION_BALANCE
++    else:
++        assert new_validator.withdrawal_credentials == pending_deposit.withdrawal_credentials
+ 
+     yield "steps", test_steps
+diff --git a/tests/core/pyspec/eth_consensus_specs/test/gloas/networking/test_gossip_beacon_block.py b/tests/core/pyspec/eth_consensus_specs/test/gloas/networking/test_gossip_beacon_block.py
+index dd6577667c6ce0c07a6486a04a80fb21cd417203..492d259063ca2fb81634bc30a84888f5e5904cb6 100644
+--- a/tests/core/pyspec/eth_consensus_specs/test/gloas/networking/test_gossip_beacon_block.py
++++ b/tests/core/pyspec/eth_consensus_specs/test/gloas/networking/test_gossip_beacon_block.py
+@@ -451,7 +451,7 @@ def test_gossip_beacon_block__valid_max_parent_withdrawal_requests(spec, state):
+ 
+     def mutate(spec, block):
+         count = spec.MAX_WITHDRAWAL_REQUESTS_PER_PAYLOAD
+-        block.body.parent_execution_requests = spec.ExecutionRequests(
++        block.body.parent_execution_requests = type(block.body.parent_execution_requests)(
+             withdrawals=spec.WithdrawalRequests(data=([spec.WithdrawalRequest()] * count))
+         )
+ 
+@@ -465,7 +465,7 @@ def test_gossip_beacon_block__valid_max_parent_consolidation_requests(spec, stat
+ 
+     def mutate(spec, block):
+         count = spec.MAX_CONSOLIDATION_REQUESTS_PER_PAYLOAD
+-        block.body.parent_execution_requests = spec.ExecutionRequests(
++        block.body.parent_execution_requests = type(block.body.parent_execution_requests)(
+             consolidations=spec.ConsolidationRequests(data=([spec.ConsolidationRequest()] * count))
+         )
+ 
+@@ -479,7 +479,7 @@ def test_gossip_beacon_block__valid_max_parent_builder_deposit_requests(spec, st
+ 
+     def mutate(spec, block):
+         count = spec.MAX_BUILDER_DEPOSIT_REQUESTS_PER_PAYLOAD
+-        block.body.parent_execution_requests = spec.ExecutionRequests(
++        block.body.parent_execution_requests = type(block.body.parent_execution_requests)(
+             builder_deposits=spec.BuilderDepositRequests(
+                 data=([spec.BuilderDepositRequest()] * count)
+             )
+@@ -495,7 +495,7 @@ def test_gossip_beacon_block__valid_max_parent_builder_exit_requests(spec, state
+ 
+     def mutate(spec, block):
+         count = spec.MAX_BUILDER_EXIT_REQUESTS_PER_PAYLOAD
+-        block.body.parent_execution_requests = spec.ExecutionRequests(
++        block.body.parent_execution_requests = type(block.body.parent_execution_requests)(
+             builder_exits=spec.BuilderExitRequests(data=([spec.BuilderExitRequest()] * count))
+         )
+ 
+diff --git a/tests/core/pyspec/eth_consensus_specs/test/gloas/networking/test_gossip_execution_payload_envelope.py b/tests/core/pyspec/eth_consensus_specs/test/gloas/networking/test_gossip_execution_payload_envelope.py
+index 3bae399d3dcac808c19e9717517cae32ba572bbd..8d345b4786cc71eab6a10754232b55bec886f3f4 100644
+--- a/tests/core/pyspec/eth_consensus_specs/test/gloas/networking/test_gossip_execution_payload_envelope.py
++++ b/tests/core/pyspec/eth_consensus_specs/test/gloas/networking/test_gossip_execution_payload_envelope.py
+@@ -11,6 +11,7 @@ from eth_consensus_specs.test.helpers.execution_payload import (
+     compute_el_block_hash_for_envelope,
+     sign_execution_payload_envelope,
+ )
++from eth_consensus_specs.test.helpers.execution_requests import get_non_empty_execution_requests
+ from eth_consensus_specs.test.helpers.fork_choice import (
+     get_genesis_forkchoice_store_and_block,
+ )
+@@ -437,11 +438,8 @@ def test_gossip_execution_payload_envelope__reject_execution_requests_root_misma
+ 
+     store, anchor_block = get_genesis_forkchoice_store_and_block(spec, state)
+     signed_anchor = wrap_genesis_block(spec, anchor_block)
+-    # Use execution_requests with a non-empty deposits list so its root differs
+-    # from the bid's empty execution_requests_root.
+-    non_empty_requests = spec.ExecutionRequests(
+-        deposits=spec.DepositRequests.of(spec.DepositRequest())
+-    )
++    # Use nonempty execution requests so their root differs from the empty bid root.
++    non_empty_requests = get_non_empty_execution_requests(spec)
+     block = build_empty_block_for_next_slot(spec, state)
+     commit_bid_to_execution_payload(spec, state, block, non_empty_requests)
+     signed_block = state_transition_and_sign_block(spec, state, block)
+diff --git a/tests/core/pyspec/eth_consensus_specs/test/gloas/sanity/test_blocks.py b/tests/core/pyspec/eth_consensus_specs/test/gloas/sanity/test_blocks.py
+index 7bf29c868166f49f3321a4054224f961dc8a3752..6e0ce3352207d14c99f38cdaabc50af699954ee8 100644
+--- a/tests/core/pyspec/eth_consensus_specs/test/gloas/sanity/test_blocks.py
++++ b/tests/core/pyspec/eth_consensus_specs/test/gloas/sanity/test_blocks.py
+@@ -29,6 +29,7 @@ from eth_consensus_specs.test.helpers.block import (
+ from eth_consensus_specs.test.helpers.bls_to_execution_changes import get_signed_address_change
+ from eth_consensus_specs.test.helpers.constants import IZAR
+ from eth_consensus_specs.test.helpers.execution_requests import (
++    carry_parent_execution_requests,
+     get_non_empty_execution_requests,
+ )
+ from eth_consensus_specs.test.helpers.forks import is_post_izar
+@@ -435,7 +436,9 @@ def test_process_parent_execution_payload__wrong_execution_requests_root(spec, s
+     block = build_empty_block_for_next_slot(spec, state)
+ 
+     # Inject a non-empty deposit so the hash diverges from the committed root
+-    block.body.parent_execution_requests = get_non_empty_execution_requests(spec)
++    block.body.parent_execution_requests = carry_parent_execution_requests(
++        spec, get_non_empty_execution_requests(spec)
++    )
+ 
+     yield "pre", state
+     signed_block = state_transition_and_sign_block(spec, state, block, expect_fail=True)
+@@ -903,7 +906,7 @@ def test_voluntary_exit_fails_after_parent_payload_withdrawal_request(spec, stat
+     # same validator. The voluntary exit fails the FAR_FUTURE_EPOCH check.
+     signed_exits = prepare_signed_exits(spec, state, [validator_index])
+     block = build_empty_block_for_next_slot(spec, state)
+-    block.body.parent_execution_requests = requests
++    block.body.parent_execution_requests = carry_parent_execution_requests(spec, requests)
+     block.body.voluntary_exits = spec.VoluntaryExits(data=signed_exits)
+ 
+     yield "pre", state
+diff --git a/tests/core/pyspec/eth_consensus_specs/test/gloas/sanity/test_epoch_boundary.py b/tests/core/pyspec/eth_consensus_specs/test/gloas/sanity/test_epoch_boundary.py
+index 3faa74ff35955872c2bf53e74f7575399b34cb50..6aab34a88db6b27c60f5a63247bb3c45d1b43908 100644
+--- a/tests/core/pyspec/eth_consensus_specs/test/gloas/sanity/test_epoch_boundary.py
++++ b/tests/core/pyspec/eth_consensus_specs/test/gloas/sanity/test_epoch_boundary.py
+@@ -11,6 +11,7 @@ from eth_consensus_specs.test.helpers.constants import GLOAS, IZAR, MINIMAL
+ from eth_consensus_specs.test.helpers.deposits import (
+     prepare_deposit_request,
+ )
++from eth_consensus_specs.test.helpers.execution_requests import carry_parent_execution_requests
+ from eth_consensus_specs.test.helpers.forks import is_post_izar
+ from eth_consensus_specs.test.helpers.gloas.state import get_ptc_size
+ from eth_consensus_specs.test.helpers.keys import get_deposit_pubkey
+@@ -193,7 +194,9 @@ def _build_child_block_with_parent_requests(spec, state, slot, parent_execution_
+     block.body.signed_execution_payload_bid.message.parent_block_hash = (
+         state.latest_execution_payload_bid.block_hash
+     )
+-    block.body.parent_execution_requests = parent_execution_requests
++    block.body.parent_execution_requests = carry_parent_execution_requests(
++        spec, parent_execution_requests
++    )
+     return block
+ 
+ 
+diff --git a/tests/core/pyspec/eth_consensus_specs/test/helpers/deposit_requests.py b/tests/core/pyspec/eth_consensus_specs/test/helpers/deposit_requests.py
+index 0621db8ab54306de465ce27df3de447daf057f07..dc868816d7f5aaf68215f1fc4449359df4d6ff35 100644
+--- a/tests/core/pyspec/eth_consensus_specs/test/helpers/deposit_requests.py
++++ b/tests/core/pyspec/eth_consensus_specs/test/helpers/deposit_requests.py
+@@ -1,6 +1,6 @@
+ import pytest
+ 
+-from eth_consensus_specs.test.helpers.deposits import build_deposit_data
++from eth_consensus_specs.test.helpers.deposits import prepare_deposit_request
+ from eth_consensus_specs.test.helpers.forks import is_post_heze
+ from eth_consensus_specs.test.helpers.keys import privkeys, pubkeys
+ from eth_consensus_specs.test.helpers.state import next_epoch
+@@ -79,27 +79,17 @@ def prepare_process_deposit_request(
+             spec.BLS_WITHDRAWAL_PREFIX + spec.sha256(effective_pubkey)[1:]
+         )
+ 
+-    # Phase 3: Build deposit data and optionally sign
+-    deposit_data = build_deposit_data(
++    return prepare_deposit_request(
+         spec,
+-        effective_pubkey,
+-        effective_privkey,
++        index,
+         effective_amount,
+-        effective_withdrawal_credentials,
+-        signed=signed,
+-    )
+-
+-    # Phase 4: Build deposit request object
+-    deposit_request = spec.DepositRequest(
+-        pubkey=deposit_data.pubkey,
+-        withdrawal_credentials=deposit_data.withdrawal_credentials,
+-        amount=deposit_data.amount,
+-        signature=deposit_data.signature,
+         index=0,
++        pubkey=effective_pubkey,
++        privkey=effective_privkey,
++        withdrawal_credentials=effective_withdrawal_credentials,
++        signed=signed,
+     )
+ 
+-    return deposit_request
+-
+ 
+ def assert_process_deposit_request(
+     spec,
+diff --git a/tests/core/pyspec/eth_consensus_specs/test/helpers/deposits.py b/tests/core/pyspec/eth_consensus_specs/test/helpers/deposits.py
+index a35bbe5285098ec2f058834188867094a266e59e..ab71155207704344ac75728f793fdfa2583edf36 100644
+--- a/tests/core/pyspec/eth_consensus_specs/test/helpers/deposits.py
++++ b/tests/core/pyspec/eth_consensus_specs/test/helpers/deposits.py
+@@ -266,7 +266,8 @@ def prepare_deposit_request(
+     deposit_data = build_deposit_data(
+         spec, pubkey, privkey, amount, withdrawal_credentials, signed=signed
+     )
+-    return spec.DepositRequest(
++    request_type = spec.heze.DepositRequest if is_post_izar(spec) else spec.DepositRequest
++    return request_type(
+         pubkey=deposit_data.pubkey,
+         withdrawal_credentials=deposit_data.withdrawal_credentials,
+         amount=deposit_data.amount,
+diff --git a/tests/core/pyspec/eth_consensus_specs/test/helpers/execution_requests.py b/tests/core/pyspec/eth_consensus_specs/test/helpers/execution_requests.py
+index b648349b7c614358f632a242ecdd2c404b02130c..6df9f9e8473942571890fef5b9c3116d6c5cf5c7 100644
+--- a/tests/core/pyspec/eth_consensus_specs/test/helpers/execution_requests.py
++++ b/tests/core/pyspec/eth_consensus_specs/test/helpers/execution_requests.py
+@@ -1,7 +1,14 @@
+ from eth_consensus_specs.test.helpers.deposits import prepare_deposit_request
++from eth_consensus_specs.test.helpers.forks import is_post_izar
++
++
++def carry_parent_execution_requests(spec, requests):
++    return spec.get_parent_execution_requests(requests) if is_post_izar(spec) else requests
+ 
+ 
+ def get_non_empty_execution_requests(spec):
++    if is_post_izar(spec):
++        return spec.ExecutionRequests(deposits=spec.DepositRequests.of(spec.DepositRequest()))
+     deposit_request = prepare_deposit_request(
+         spec,
+         validator_index=0,
+diff --git a/tests/core/pyspec/eth_consensus_specs/test/helpers/fast_confirmation.py b/tests/core/pyspec/eth_consensus_specs/test/helpers/fast_confirmation.py
+index 9ac2b8d141e991825fe6fefb87bb5bdbfe8402ce..c3e033c6ee1028509f2ea639e1fa3b4e1612adc3 100644
+--- a/tests/core/pyspec/eth_consensus_specs/test/helpers/fast_confirmation.py
++++ b/tests/core/pyspec/eth_consensus_specs/test/helpers/fast_confirmation.py
+@@ -475,7 +475,10 @@ class FCRTest:
+             and self.spec.is_payload_verified(self.store, parent_root)
+         ):
+             parent_envelope = self.store.payloads[parent_root]
+-            block.body.parent_execution_requests = parent_envelope.execution_requests
++            requests = parent_envelope.execution_requests
++            if is_post_izar(self.spec):
++                requests = self.spec.get_parent_execution_requests(requests)
++            block.body.parent_execution_requests = requests
+ 
+         # Sign block and add it to the Store
+         signed_block = state_transition_and_sign_block(self.spec, parent_state, block)
+diff --git a/tests/core/pyspec/eth_consensus_specs/test/helpers/fork_transition.py b/tests/core/pyspec/eth_consensus_specs/test/helpers/fork_transition.py
+index c175e38a3c2d19784783199689c11013a4052904..8026a7780aa92d975a367bb706898ea5d7bfefd6 100644
+--- a/tests/core/pyspec/eth_consensus_specs/test/helpers/fork_transition.py
++++ b/tests/core/pyspec/eth_consensus_specs/test/helpers/fork_transition.py
+@@ -488,9 +488,22 @@ def run_transition_with_operation(
+         deposit_request = prepare_deposit_request(
+             post_spec, selected_validator_index, amount, signed=True
+         )
+-        execution_requests = post_spec.ExecutionRequests(
+-            deposits=post_spec.DepositRequests(data=[deposit_request])
+-        )
++        if is_post_izar(post_spec):
++            execution_requests = post_spec.ExecutionRequests(
++                deposits=post_spec.DepositRequests.of(
++                    post_spec.DepositRequest(
++                        pubkey=deposit_request.pubkey[8:],
++                        vrf_material=deposit_request.signature[:40],
++                        withdrawal_credentials=deposit_request.withdrawal_credentials,
++                        sweep_threshold=post_spec.MAX_EFFECTIVE_BALANCE_IZAR,
++                        amount=amount,
++                    )
++                )
++            )
++        else:
++            execution_requests = post_spec.ExecutionRequests(
++                deposits=post_spec.DepositRequests(data=[deposit_request])
++            )
+     elif operation_type == OperationType.WITHDRAWAL_REQUEST:
+         selected_validator_index = 0
+         if is_post_izar(post_spec):
+@@ -604,7 +617,11 @@ def run_transition_with_operation(
+             child.body.signed_execution_payload_bid.message.parent_block_hash = (
+                 state.latest_execution_payload_bid.block_hash
+             )
+-            child.body.parent_execution_requests = execution_requests
++            child.body.parent_execution_requests = (
++                post_spec.get_parent_execution_requests(execution_requests)
++                if is_post_izar(post_spec)
++                else execution_requests
++            )
+             blocks.append(post_tag(state_transition_and_sign_block(post_spec, state, child)))
+         _check_state()
+ 
+diff --git a/tests/core/pyspec/eth_consensus_specs/test/heze/networking/test_gossip_beacon_block.py b/tests/core/pyspec/eth_consensus_specs/test/heze/networking/test_gossip_beacon_block.py
+index 34f60958bd0e3d2f47ca07abf1d40b0c0e248f66..7c0045358cabe7211ef74455c3f28278c585842c 100644
+--- a/tests/core/pyspec/eth_consensus_specs/test/heze/networking/test_gossip_beacon_block.py
++++ b/tests/core/pyspec/eth_consensus_specs/test/heze/networking/test_gossip_beacon_block.py
+@@ -1,13 +1,14 @@
+ from eth_consensus_specs.test.context import (
+     spec_state_test,
+-    with_heze_and_later,
++    with_all_phases_from_to,
+ )
+ from eth_consensus_specs.test.gloas.networking.test_gossip_beacon_block import (
+     _assert_beacon_block_gossip,
+ )
++from eth_consensus_specs.test.helpers.constants import HEZE, IZAR
+ 
+ 
+-@with_heze_and_later
++@with_all_phases_from_to(HEZE, IZAR)
+ @spec_state_test
+ def test_gossip_beacon_block__valid_max_parent_validator_pq_registration_requests(spec, state):
+     """A block with the maximum number of parent validator PQ registration requests is valid."""
+@@ -23,7 +24,7 @@ def test_gossip_beacon_block__valid_max_parent_validator_pq_registration_request
+     yield from _assert_beacon_block_gossip(spec, state, mutate, "valid")
+ 
+ 
+-@with_heze_and_later
++@with_all_phases_from_to(HEZE, IZAR)
+ @spec_state_test
+ def test_gossip_beacon_block__valid_max_parent_builder_pq_registration_requests(spec, state):
+     """A block with the maximum number of parent builder PQ registration requests is valid."""
+diff --git a/tests/core/pyspec/eth_consensus_specs/test/heze/networking/test_gossip_execution_payload_envelope.py b/tests/core/pyspec/eth_consensus_specs/test/heze/networking/test_gossip_execution_payload_envelope.py
+index 8c2c8abf6fac741839002e4bf92d3b5618852d7d..ece5c3a4e42dbaa6a5009ad270c8d974e0fe845a 100644
+--- a/tests/core/pyspec/eth_consensus_specs/test/heze/networking/test_gossip_execution_payload_envelope.py
++++ b/tests/core/pyspec/eth_consensus_specs/test/heze/networking/test_gossip_execution_payload_envelope.py
+@@ -1,7 +1,6 @@
+ from eth_consensus_specs.test.context import (
+     spec_state_test,
+     with_all_phases_from_to,
+-    with_heze_and_later,
+ )
+ from eth_consensus_specs.test.gloas.networking.test_gossip_execution_payload_envelope import (
+     _assert_envelope_requests,
+@@ -59,7 +58,7 @@ def test_gossip_execution_payload_envelope__valid_pq_registration_requests(spec,
+     yield from _assert_envelope_requests(spec, state, requests, "valid")
+ 
+ 
+-@with_heze_and_later
++@with_all_phases_from_to(HEZE, IZAR)
+ @spec_state_test
+ def test_gossip_execution_payload_envelope__valid_max_validator_pq_registration_requests(
+     spec, state
+@@ -74,7 +73,7 @@ def test_gossip_execution_payload_envelope__valid_max_validator_pq_registration_
+     yield from _assert_envelope_requests(spec, state, requests, "valid")
+ 
+ 
+-@with_heze_and_later
++@with_all_phases_from_to(HEZE, IZAR)
+ @spec_state_test
+ def test_gossip_execution_payload_envelope__valid_max_builder_pq_registration_requests(spec, state):
+     """An envelope with the maximum number of builder PQ registration requests is valid."""
+diff --git a/tests/core/pyspec/eth_consensus_specs/test/izar/block_processing/test_process_deposit_request.py b/tests/core/pyspec/eth_consensus_specs/test/izar/block_processing/test_process_deposit_request.py
+index 493bc7832ecb4f1b5fd549392ff5d2acfb46bf96..afaf64e1591ea7529e9c62a24f7946e51b4f9d08 100644
+--- a/tests/core/pyspec/eth_consensus_specs/test/izar/block_processing/test_process_deposit_request.py
++++ b/tests/core/pyspec/eth_consensus_specs/test/izar/block_processing/test_process_deposit_request.py
+@@ -1,6 +1,5 @@
+ from eth_consensus_specs.test.context import spec_state_test, with_izar_and_later
+ from eth_consensus_specs.test.helpers.deposit_requests import (
+-    assert_process_deposit_request,
+     run_deposit_request_processing,
+ )
+ from eth_consensus_specs.test.helpers.deposits import prepare_deposit_request
+@@ -19,7 +18,7 @@ def prepare_xmss_deposit_request(spec, key_index, withdrawal_credentials=None, v
+         withdrawal_credentials = WITHDRAWAL_CREDENTIALS
+     if vrf_root is None:
+         vrf_root = get_vrf_root(key_index)
+-    return spec.DepositRequest(
++    return spec.heze.DepositRequest(
+         pubkey=spec.XMSS_DEPOSIT_PREFIX + xmss_pubkeys[key_index],
+         withdrawal_credentials=withdrawal_credentials,
+         amount=spec.MIN_ACTIVATION_BALANCE,
+@@ -30,12 +29,12 @@ def prepare_xmss_deposit_request(spec, key_index, withdrawal_credentials=None, v
+ 
+ @with_izar_and_later
+ @spec_state_test
+-def test_xmss_deposit_request(spec, state):
++def test_xmss_deposit_request_is_ignored(spec, state):
+     deposit_request = prepare_xmss_deposit_request(spec, len(state.validators))
+ 
+     pre_state = state.copy()
+     yield from run_deposit_request_processing(spec, state, deposit_request)
+-    assert_process_deposit_request(spec, state, pre_state, deposit_request=deposit_request)
++    assert state == pre_state
+ 
+ 
+ @with_izar_and_later
+diff --git a/tests/core/pyspec/eth_consensus_specs/test/izar/block_processing/test_process_parent_execution_payload.py b/tests/core/pyspec/eth_consensus_specs/test/izar/block_processing/test_process_parent_execution_payload.py
+index a1c863c25dfc8a944bcfee423121048dd2f8ec62..ac411306a291e4e313d82438720b8444436f92f0 100644
+--- a/tests/core/pyspec/eth_consensus_specs/test/izar/block_processing/test_process_parent_execution_payload.py
++++ b/tests/core/pyspec/eth_consensus_specs/test/izar/block_processing/test_process_parent_execution_payload.py
+@@ -8,15 +8,16 @@ from eth_consensus_specs.test.helpers.block import build_empty_block_for_next_sl
+ from eth_consensus_specs.test.helpers.deposits import prepare_deposit_request
+ from eth_consensus_specs.test.helpers.izar.attesting_set import (
+     advance_past_shard_committee_period,
+-    move_outside_attesting_set,
+ )
+ from eth_consensus_specs.test.helpers.keys import (
+-    builder_pubkeys,
+     get_vrf_root,
+     pubkeys,
+     xmss_pubkeys,
+ )
+-from eth_consensus_specs.test.helpers.withdrawals import set_parent_block_full
++from eth_consensus_specs.test.helpers.withdrawals import (
++    set_parent_block_empty,
++    set_parent_block_full,
++)
+ 
+ ADDRESS = b"\x22" * 20
+ 
+@@ -28,7 +29,7 @@ def run_parent_execution_payload_processing(spec, state, requests, requests_root
+     """
+     set_parent_block_full(spec, state)
+     if requests_root is None:
+-        requests_root = spec.hash_tree_root(requests)
++        requests_root = spec.hash_tree_root(spec.get_payload_execution_requests(requests))
+     state.latest_execution_payload_bid.execution_requests_root = requests_root
+ 
+     block = build_empty_block_for_next_slot(spec, state)
+@@ -73,7 +74,7 @@ def get_heze_requests_root(spec, requests):
+ 
+ 
+ def prepare_new_validator_deposit_requests(spec, state):
+-    return spec.DepositRequests(
++    return spec.heze.DepositRequests(
+         data=[
+             prepare_deposit_request(
+                 spec, len(state.validators), spec.MIN_ACTIVATION_BALANCE, signed=True
+@@ -97,92 +98,69 @@ def prepare_validator_pq_registration_requests(spec, state, validator_index):
+ 
+ @with_izar_and_later
+ @spec_state_test
+-def test_parent_payload_deposit_processed(spec, state):
+-    """
+-    A deposit request from a payload after the fork is processed: it adds a
+-    pending deposit.
+-    """
+-    deposits = prepare_new_validator_deposit_requests(spec, state)
+-    requests = spec.ExecutionRequests(deposits=deposits)
+-    pre_pending_deposits = list(state.pending_deposits)
+-
+-    yield from run_parent_execution_payload_processing(spec, state, requests)
+-
+-    assert len(state.pending_deposits) == len(pre_pending_deposits) + len(deposits)
+-
+-
+-@with_izar_and_later
+-@spec_state_test
+-def test_parent_payload_registered_validator_keeps_key(spec, state):
+-    """
+-    A registration request from a payload after the fork for a validator that
+-    registered before it is ignored: the validator keeps its key.
+-    """
+-    validator_index = 0
+-    requests = spec.ExecutionRequests(
+-        validator_pq_registrations=prepare_validator_pq_registration_requests(
+-            spec, state, validator_index
+-        )
++def test_parent_payload_credential_funding(spec, state):
++    new_key = xmss_pubkeys[len(state.validators)]
++    known_key = state.validators[0].pubkey
++    initial = spec.DepositRequest(
++        pubkey=new_key,
++        vrf_material=get_vrf_root(len(state.validators)),
++        withdrawal_credentials=spec.ETH1_ADDRESS_WITHDRAWAL_PREFIX + bytes(11) + ADDRESS,
++        sweep_threshold=spec.MIN_ACTIVATION_BALANCE,
++        amount=2 * spec.MIN_ACTIVATION_BALANCE,
+     )
+-
+-    yield from run_parent_execution_payload_processing(spec, state, requests)
+-
+-    assert state.validators[validator_index].pubkey == xmss_pubkeys[validator_index]
+-
+-
+-@with_izar_and_later
+-@spec_state_test
+-def test_parent_payload_late_registration_ignored(spec, state):
+-    """
+-    A registration request from a payload after the fork is ignored, even for a
+-    validator that did not register: registration ends at the upgrade.
+-    """
+-    validator_index = 5
+-    move_outside_attesting_set(spec, state, validator_index, registered=False)
+-    key_index = len(state.validators)
+-    pq_data = xmss_pubkeys[key_index] + get_vrf_root(key_index)
+-    requests = spec.ExecutionRequests(
+-        validator_pq_registrations=spec.ValidatorPQRegistrationRequests(
+-            data=[
+-                spec.ValidatorPQRegistrationRequest(
+-                    source_address=ADDRESS,
+-                    validator_pubkey=pubkeys[validator_index],
+-                    pq_data=pq_data,
+-                )
+-            ]
+-        )
++    requests = spec.ParentExecutionRequests(
++        credential_deposits=spec.DepositRequests.of(initial),
++        credential_top_ups=spec.TopUpRequests.of(
++            spec.TopUpRequest(pubkey=b"\x42" * 40, amount=1),
++            spec.TopUpRequest(pubkey=new_key, amount=123),
++            spec.TopUpRequest(pubkey=known_key, amount=456),
++        ),
+     )
+-
+-    pre_pubkey = state.validators[validator_index].pubkey
+-    pre_eligibility = state.validators[validator_index].activation_eligibility_epoch
+-
++    pre_count = len(state.pending_deposits)
++    pre_balance = state.balances[0]
+     yield from run_parent_execution_payload_processing(spec, state, requests)
+ 
+-    assert state.validators[validator_index].pubkey == pre_pubkey
+-    assert state.validators[validator_index].activation_eligibility_epoch == pre_eligibility
++    deposit, top_up = list(state.pending_deposits)[pre_count:]
++    assert deposit.is_credential_deposit
++    assert deposit.slot == top_up.slot == state.slot
++    assert top_up.is_credential_top_up
++    assert top_up.pubkey == spec.XMSS_DEPOSIT_PREFIX + known_key
++    assert top_up.amount == 456
++
++    # Applying funding leaves an existing validator's settings alone.
++    known_validator = state.validators[0].copy()
++    applied = state.copy()
++    spec.apply_pending_deposit(applied, deposit)
++    spec.apply_pending_deposit(applied, top_up)
++    assert applied.validators[-1].pubkey == new_key
++    assert applied.validators[-1].vrf_root == initial.vrf_material
++    assert applied.validators[-1].max_effective_balance == initial.sweep_threshold
++    assert applied.validators[-1].effective_balance == initial.sweep_threshold
++    assert applied.balances[-1] == initial.amount
++    assert applied.validators[-1].execution_address == ADDRESS
++    assert applied.validators[0] == known_validator
++    assert applied.balances[0] == pre_balance + 456
+ 
+ 
+ @with_izar_and_later
+ @spec_state_test
+-def test_parent_payload_builder_pq_registration_ignored(spec, state):
+-    builder_index = 0
+-    builder = state.builders[builder_index]
+-    requests = spec.ExecutionRequests(
+-        builder_pq_registrations=spec.BuilderPQRegistrationRequests(
+-            data=[
+-                spec.BuilderPQRegistrationRequest(
+-                    source_address=builder.execution_address,
+-                    builder_pubkey=builder_pubkeys[builder_index],
+-                    pq_data=b"\x33" * 40,
+-                )
+-            ]
+-        )
++def test_post_fork_parent_rejects_retired_requests(spec, state):
++    requests = spec.ParentExecutionRequests(
++        deposits=spec.heze.DepositRequests.of(spec.heze.DepositRequest()),
++        validator_pq_registrations=spec.ValidatorPQRegistrationRequests.of(
++            spec.ValidatorPQRegistrationRequest()
++        ),
++        builder_pq_registrations=spec.BuilderPQRegistrationRequests.of(
++            spec.BuilderPQRegistrationRequest()
++        ),
++    )
++    yield from run_parent_execution_payload_processing(
++        spec,
++        state,
++        requests,
++        requests_root=spec.hash_tree_root(spec.ExecutionRequests()),
++        valid=False,
+     )
+-    pre_pubkey = state.builders[builder_index].pubkey
+-
+-    yield from run_parent_execution_payload_processing(spec, state, requests)
+-
+-    assert state.builders[builder_index].pubkey == pre_pubkey
+ 
+ 
+ @with_izar_and_later
+@@ -190,7 +168,7 @@ def test_parent_payload_builder_pq_registration_ignored(spec, state):
+ def test_parent_payload_voluntary_exit_request(spec, state):
+     advance_past_shard_committee_period(spec, state)
+     validator_index = 0
+-    requests = spec.ExecutionRequests(
++    requests = spec.ParentExecutionRequests(
+         voluntary_exits=spec.VoluntaryExitRequests(
+             data=[spec.VoluntaryExitRequest(pubkey=xmss_pubkeys[validator_index])]
+         ),
+@@ -204,7 +182,7 @@ def test_parent_payload_voluntary_exit_request(spec, state):
+ @with_izar_and_later
+ @spec_state_test
+ def test_max_voluntary_exit_requests(spec, state):
+-    requests = spec.ExecutionRequests(
++    requests = spec.ParentExecutionRequests(
+         voluntary_exits=spec.VoluntaryExitRequests(
+             data=[spec.VoluntaryExitRequest()] * spec.MAX_VOLUNTARY_EXIT_REQUESTS_PER_PAYLOAD
+         ),
+@@ -220,7 +198,7 @@ def test_invalid_post_fork_parent_committed_as_heze_type(spec, state):
+     The bid of a parent from after the fork commits to the Izar
+     ``ExecutionRequests``, so the root of the Heze type does not match.
+     """
+-    requests = spec.ExecutionRequests(
++    requests = spec.ParentExecutionRequests(
+         withdrawals=spec.WithdrawalRequests(
+             data=[
+                 spec.WithdrawalRequest(
+@@ -244,19 +222,36 @@ def test_invalid_post_fork_parent_committed_as_heze_type(spec, state):
+ def test_pre_fork_parent_committed_as_heze_type(spec, state):
+     """
+     The bid of a full parent from before the fork commits to the Heze
+-    ``ExecutionRequests``. The parent's deposit requests are processed, but
+-    its registration requests are not: the keys are those of the upgraded
+-    state.
++    ``ExecutionRequests``. Retired deposits and registrations have no
++    effect. The existing pending deposit and retained builder funding remain.
+     """
+     advance_to_last_pre_fork_slot(spec, state)
+     validator_index = 0
+-    requests = spec.ExecutionRequests(
+-        deposits=prepare_new_validator_deposit_requests(spec, state),
++    builder = state.builders[0]
++    balance = builder.balance
++    state.pending_deposits.append(
++        spec.PendingDeposit(
++            pubkey=spec.XMSS_DEPOSIT_PREFIX + state.validators[0].pubkey,
++            amount=spec.MIN_ACTIVATION_BALANCE,
++            slot=state.slot,
++        )
++    )
++    pre_pending_deposits = state.pending_deposits.copy()
++    deposits = prepare_new_validator_deposit_requests(spec, state)
++    assert not spec.is_legacy_pubkey(deposits[0].pubkey)
++    requests = spec.ParentExecutionRequests(
++        deposits=deposits,
+         validator_pq_registrations=prepare_validator_pq_registration_requests(
+             spec, state, validator_index
+         ),
++        builder_deposits=spec.BuilderDepositRequests.of(
++            spec.BuilderDepositRequest(
++                pubkey=spec.XMSS_DEPOSIT_PREFIX + builder.pubkey,
++                withdrawal_credentials=spec.BUILDER_WITHDRAWAL_PREFIX + bytes(11) + ADDRESS,
++                amount=1,
++            )
++        ),
+     )
+-    pre_pending_deposits = len(state.pending_deposits)
+     heze_root = get_heze_requests_root(spec, requests)
+     assert heze_root != spec.hash_tree_root(requests)
+ 
+@@ -264,7 +259,8 @@ def test_pre_fork_parent_committed_as_heze_type(spec, state):
+         spec, state, requests, requests_root=heze_root
+     )
+ 
+-    assert len(state.pending_deposits) == pre_pending_deposits + 1
++    assert state.pending_deposits == pre_pending_deposits
++    assert state.builders[0].balance == balance + 1
+     assert state.validators[validator_index].pubkey != b"\x33" * 40
+ 
+ 
+@@ -275,9 +271,13 @@ def test_invalid_pre_fork_parent_committed_as_izar_type(spec, state):
+     The Izar root of a pre-fork parent's requests does not match its bid.
+     """
+     advance_to_last_pre_fork_slot(spec, state)
+-    requests = spec.ExecutionRequests(deposits=prepare_new_validator_deposit_requests(spec, state))
++    requests = spec.ParentExecutionRequests(
++        deposits=prepare_new_validator_deposit_requests(spec, state)
++    )
+ 
+-    yield from run_parent_execution_payload_processing(spec, state, requests, valid=False)
++    yield from run_parent_execution_payload_processing(
++        spec, state, requests, requests_root=spec.hash_tree_root(requests), valid=False
++    )
+ 
+ 
+ @with_izar_and_later
+@@ -288,7 +288,7 @@ def test_invalid_pre_fork_parent_voluntary_exit_request(spec, state):
+     the Heze type its bid commits to does not hold.
+     """
+     advance_to_last_pre_fork_slot(spec, state)
+-    requests = spec.ExecutionRequests(
++    requests = spec.ParentExecutionRequests(
+         voluntary_exits=spec.VoluntaryExitRequests(
+             data=[spec.VoluntaryExitRequest(pubkey=xmss_pubkeys[0])]
+         ),
+@@ -307,7 +307,7 @@ def test_invalid_pre_fork_parent_sweep_threshold_request(spec, state):
+     the Heze type its bid commits to does not hold.
+     """
+     advance_to_last_pre_fork_slot(spec, state)
+-    requests = spec.ExecutionRequests(
++    requests = spec.ParentExecutionRequests(
+         sweep_thresholds=spec.SweepThresholdRequests(
+             data=[spec.SetSweepThresholdRequest(validator_pubkey=xmss_pubkeys[0])]
+         ),
+@@ -316,3 +316,170 @@ def test_invalid_pre_fork_parent_sweep_threshold_request(spec, state):
+     yield from run_parent_execution_payload_processing(
+         spec, state, requests, requests_root=get_heze_requests_root(spec, requests), valid=False
+     )
++
++
++@with_izar_and_later
++@spec_state_test
++def test_empty_parent_rejects_credential_funding(spec, state):
++    set_parent_block_empty(spec, state)
++    block = build_empty_block_for_next_slot(spec, state)
++    block.body.parent_execution_requests = spec.ParentExecutionRequests(
++        credential_deposits=spec.DepositRequests.of(spec.DepositRequest())
++    )
++    spec.process_slots(state, block.slot)
++    yield "pre", state
++    yield "block", block
++    expect_assertion_error(lambda: spec.process_parent_execution_payload(state, block))
++    yield "post", None
++
++
++@with_izar_and_later
++@spec_configured_state_test({"IZAR_FORK_EPOCH": 1}, activate_at_genesis=True)
++def test_full_heze_parent_rejects_credential_funding(spec, state):
++    advance_to_last_pre_fork_slot(spec, state)
++    requests = spec.ParentExecutionRequests(
++        credential_top_ups=spec.TopUpRequests.of(spec.TopUpRequest())
++    )
++    yield from run_parent_execution_payload_processing(
++        spec, state, requests, requests_root=get_heze_requests_root(spec, requests), valid=False
++    )
++
++
++@with_izar_and_later
++@spec_state_test
++def test_pq_builder_onboarding_from_full_parent(spec, state):
++    # Runtime revision 2911559a builder vector 0, with its LOG0 tag replaced by the wire type.
++    batch = bytes.fromhex(
++        "0bdb567970af0296fbad20a480c429807b5d766d7ad02f32b44e99afb04b3e6c6a3ac42ad2f7569ebd"
++        "0102030405060708090a0b0c0d0e0f10111213140100000000000000"
++    )
++    payload = spec.get_execution_requests([batch])
++    request = payload.pq_builder_deposits[0]
++    assert spec.get_execution_requests_list(payload) == [batch]
++
++    # Same key with different controller/amount must not add credit or replace control.
++    duplicate = request.copy()
++    duplicate.controller = spec.ExecutionAddress(b"\xff" * 20)
++    duplicate.amount = spec.Gwei(99)
++    payload.pq_builder_deposits.append(duplicate)
++    requests = spec.get_parent_execution_requests(payload)
++    assert spec.get_payload_execution_requests(requests) == payload
++    pre_pending = state.pending_deposits.copy()
++    pre_balances = state.balances.copy()
++
++    yield from run_parent_execution_payload_processing(spec, state, requests)
++
++    keys = [builder.pubkey for builder in state.builders]
++    assert keys.count(request.pubkey) == 1
++    index = spec.BuilderIndex(keys.index(request.pubkey))
++    builder = state.builders[index]
++    assert builder.execution_address == request.controller
++    assert builder.balance == request.amount
++    assert builder.deposit_epoch == spec.get_current_epoch(state)
++    assert builder.withdrawable_epoch == spec.FAR_FUTURE_EPOCH
++    assert not spec.is_active_builder(state, index)
++    assert state.pending_deposits == pre_pending
++    assert state.balances == pre_balances
++
++
++@with_izar_and_later
++@spec_configured_state_test({"IZAR_FORK_EPOCH": 1}, activate_at_genesis=True)
++def test_full_heze_parent_rejects_pq_builder_funding(spec, state):
++    advance_to_last_pre_fork_slot(spec, state)
++    requests = spec.ParentExecutionRequests(
++        pq_builder_deposits=spec.PQBuilderDepositRequests.of(spec.PQBuilderDepositRequest())
++    )
++    yield from run_parent_execution_payload_processing(
++        spec, state, requests, requests_root=get_heze_requests_root(spec, requests), valid=False
++    )
++
++
++@with_izar_and_later
++@spec_state_test
++def test_pq_builder_top_up_only_credits_preexisting_eligible_builder(spec, state):
++    spec.process_slots(state, 2 * spec.SLOTS_PER_EPOCH)
++    state.finalized_checkpoint.epoch = spec.Epoch(1)
++    existing_key = spec.XMSSPubkey(b"\x81" * 40)
++    new_key = spec.XMSSPubkey(b"\x82" * 40)
++    unknown_key = spec.XMSSPubkey(b"\x83" * 40)
++    controller = spec.ExecutionAddress(b"\x84" * 20)
++    spec.add_builder_to_registry(
++        state, existing_key, spec.PAYLOAD_BUILDER_VERSION, controller, spec.Gwei(10), spec.Slot(0)
++    )
++    payload = spec.ExecutionRequests(
++        pq_builder_deposits=spec.PQBuilderDepositRequests.of(
++            spec.PQBuilderDepositRequest(pubkey=new_key, controller=controller, amount=20)
++        ),
++        pq_builder_top_ups=spec.PQBuilderTopUpRequests.of(
++            spec.PQBuilderTopUpRequest(pubkey=existing_key, controller=controller, amount=1),
++            spec.PQBuilderTopUpRequest(pubkey=unknown_key, controller=controller, amount=2),
++            spec.PQBuilderTopUpRequest(pubkey=new_key, controller=controller, amount=3),
++        ),
++    )
++    batches = spec.get_execution_requests_list(payload)
++    assert [batch[0] for batch in batches] == [0x0B, 0x0C]
++    assert spec.get_execution_requests(batches) == payload
++    requests = spec.get_parent_execution_requests(payload)
++    yield from run_parent_execution_payload_processing(spec, state, requests)
++
++    builders = {builder.pubkey: builder for builder in state.builders}
++    assert builders[existing_key].balance == 11
++    assert builders[new_key].balance == 20
++    assert unknown_key not in builders
++    assert builders[existing_key].execution_address == controller
++
++
++@with_izar_and_later
++@spec_state_test
++def test_pq_builder_funding_aggregate_cap(spec, state):
++    requests = spec.ParentExecutionRequests(
++        pq_builder_deposits=spec.PQBuilderDepositRequests.of(*[spec.PQBuilderDepositRequest()] * 3),
++        pq_builder_top_ups=spec.PQBuilderTopUpRequests.of(*[spec.PQBuilderTopUpRequest()] * 2),
++    )
++    expect_assertion_error(
++        lambda: spec.get_execution_requests(
++            [
++                spec.PQ_BUILDER_DEPOSIT_REQUEST_TYPE
++                + spec.ssz_serialize(requests.pq_builder_deposits),
++                spec.PQ_BUILDER_TOP_UP_REQUEST_TYPE
++                + spec.ssz_serialize(requests.pq_builder_top_ups),
++            ]
++        )
++    )
++    yield from run_parent_execution_payload_processing(
++        spec, state, requests, requests_root=spec.Root(), valid=False
++    )
++
++
++@with_izar_and_later
++@spec_state_test
++def test_pq_builder_top_up_rechecks_controller_and_same_parent_exit(spec, state):
++    spec.process_slots(state, 2 * spec.SLOTS_PER_EPOCH)
++    state.finalized_checkpoint.epoch = spec.Epoch(1)
++    controller = spec.ExecutionAddress(b"\x86" * 20)
++    exiting_key = spec.XMSSPubkey(b"\x87" * 40)
++    other_key = spec.XMSSPubkey(b"\x88" * 40)
++    for key in (exiting_key, other_key):
++        spec.add_builder_to_registry(
++            state, key, spec.PAYLOAD_BUILDER_VERSION, controller, spec.Gwei(10), spec.Slot(0)
++        )
++
++    requests = spec.ParentExecutionRequests(
++        builder_exits=spec.BuilderExitRequests.of(
++            spec.BuilderExitRequest(
++                pubkey=spec.XMSS_DEPOSIT_PREFIX + exiting_key,
++                source_address=controller,
++            )
++        ),
++        pq_builder_top_ups=spec.PQBuilderTopUpRequests.of(
++            spec.PQBuilderTopUpRequest(pubkey=exiting_key, controller=controller, amount=1),
++            spec.PQBuilderTopUpRequest(pubkey=other_key, controller=b"\x89" * 20, amount=2),
++        ),
++    )
++    yield from run_parent_execution_payload_processing(spec, state, requests)
++
++    builders = {builder.pubkey: builder for builder in state.builders}
++    assert builders[exiting_key].withdrawable_epoch != spec.FAR_FUTURE_EPOCH
++    assert builders[exiting_key].balance == 10
++    assert builders[other_key].withdrawable_epoch == spec.FAR_FUTURE_EPOCH
++    assert builders[other_key].balance == 10
+diff --git a/tests/core/pyspec/eth_consensus_specs/test/izar/transition/test_transition.py b/tests/core/pyspec/eth_consensus_specs/test/izar/transition/test_transition.py
+index 771b6305c8c170afc7209c6ee7a3f8b7ae1d3bd8..0c97dc5e043f2204c223a7cf3c8cf3ea18b613b7 100644
+--- a/tests/core/pyspec/eth_consensus_specs/test/izar/transition/test_transition.py
++++ b/tests/core/pyspec/eth_consensus_specs/test/izar/transition/test_transition.py
+@@ -64,10 +64,6 @@ def _prepare_pre_fork_deposit_requests(spec, state):
+     )
+ 
+ 
+-def _to_post_fork_deposit_requests(post_spec, deposits):
+-    return post_spec.ssz_deserialize(post_spec.DepositRequests, post_spec.ssz_serialize(deposits))
+-
+-
+ def _build_block_on_full_parent(post_spec, state, requests):
+     block = build_empty_block(post_spec, state, slot=state.slot)
+     block.body.signed_execution_payload_bid.message.parent_block_hash = (
+@@ -96,9 +92,7 @@ def test_transition_full_last_pre_fork_payload(
+     blocks, state = _transition_to_izar_after_full_payload(
+         spec, post_spec, state, fork_epoch, pre_tag, spec.ExecutionRequests(deposits=deposits)
+     )
+-    requests = post_spec.ExecutionRequests(
+-        deposits=_to_post_fork_deposit_requests(post_spec, deposits)
+-    )
++    requests = post_spec.ParentExecutionRequests(deposits=deposits)
+     assert (
+         post_spec.hash_tree_root(requests)
+         != state.latest_execution_payload_bid.execution_requests_root
+@@ -111,7 +105,7 @@ def test_transition_full_last_pre_fork_payload(
+     blocks.append(post_tag(sign_block(post_spec, state, block)))
+ 
+     assert state.latest_block_hash == post_spec.Hash32(b"\x42" * 32)
+-    # Its deposit request names a BLS public key, so it is ignored
++    # The historical deposit list is ignored regardless of key form.
+     assert len(state.pending_deposits) == pre_pending_deposits_len
+ 
+     yield "blocks", blocks
+@@ -123,10 +117,8 @@ def test_transition_full_last_pre_fork_payload_with_pq_key_change(
+     state, fork_epoch, spec, post_spec, pre_tag, post_tag
+ ):
+     """
+-    Test that the first Izar block processes the PQ registration requests of the
+-    full payload of the last Heze block under Izar rules, so a request that would
+-    change the key of a validator registered in the state that the upgrade
+-    starts from is ignored.
++    The first Izar block verifies both PQ lists of a full Heze parent
++    across skipped slots. Neither list can change upgraded identities.
+     """
+     post_spec, _ = spec_with_config_overrides(
+         get_copy_of_spec(post_spec), {"IZAR_FORK_EPOCH": fork_epoch}
+@@ -139,6 +131,9 @@ def test_transition_full_last_pre_fork_payload_with_pq_key_change(
+     yield "pre", state
+ 
+     deposits = _prepare_pre_fork_deposit_requests(spec, state)
++    xmss_deposit = deposits[0].copy()
++    xmss_deposit.pubkey = post_spec.XMSS_DEPOSIT_PREFIX + xmss_pubkeys[len(state.validators)]
++    deposits.append(xmss_deposit)
+     new_pubkey = xmss_pubkeys[len(state.validators)]
+     registrations = spec.ValidatorPQRegistrationRequests(
+         data=[
+@@ -149,26 +144,44 @@ def test_transition_full_last_pre_fork_payload_with_pq_key_change(
+             )
+         ]
+     )
++    builder_registrations = spec.BuilderPQRegistrationRequests.of(
++        spec.BuilderPQRegistrationRequest(source_address=ADDRESS, pq_data=b"\x44" * 40)
++    )
+     pre_fork_requests = spec.ExecutionRequests(
+-        deposits=deposits, validator_pq_registrations=registrations
++        deposits=deposits,
++        validator_pq_registrations=registrations,
++        builder_pq_registrations=builder_registrations,
+     )
+     blocks, state = _transition_to_izar_after_full_payload(
+         spec, post_spec, state, fork_epoch, pre_tag, pre_fork_requests
+     )
+     assert state.validators[validator_index].pubkey == (xmss_pubkeys[validator_index])
+-    requests = post_spec.ExecutionRequests(
+-        deposits=_to_post_fork_deposit_requests(post_spec, deposits),
++    requests = post_spec.ParentExecutionRequests(
++        deposits=deposits,
+         validator_pq_registrations=registrations,
++        builder_pq_registrations=builder_registrations,
+     )
+ 
++    # Skip the fork slot and the next slot. The commitment still uses the actual Heze bid slot.
++    post_spec.process_slots(state, state.slot + 2)
+     block = _build_block_on_full_parent(post_spec, state, requests)
++    for field in ("deposits", "validator_pq_registrations", "builder_pq_registrations"):
++        invalid_block = block.copy()
++        invalid_requests = invalid_block.body.parent_execution_requests
++        setattr(invalid_requests, field, type(getattr(invalid_requests, field))())
++        expect_assertion_error(
++            lambda invalid_block=invalid_block: post_spec.process_parent_execution_payload(
++                state.copy(), invalid_block
++            )
++        )
++
+     pre_pending_deposits_len = len(state.pending_deposits)
+     post_spec.process_block(state, block)
+     block.state_root = state.hash_tree_root()
+     blocks.append(post_tag(sign_block(post_spec, state, block)))
+ 
+     assert state.latest_block_hash == post_spec.Hash32(b"\x42" * 32)
+-    # Its deposit request names a BLS public key, so it is ignored
++    # The historical deposit list is ignored regardless of key form.
+     assert len(state.pending_deposits) == pre_pending_deposits_len
+     assert state.validators[validator_index].pubkey == (xmss_pubkeys[validator_index])
+     assert state.validators[validator_index].vrf_root != b"\x33" * 40
+@@ -195,8 +208,8 @@ def test_transition_full_last_pre_fork_payload_with_voluntary_exit(
+     blocks, state = _transition_to_izar_after_full_payload(
+         spec, post_spec, state, fork_epoch, pre_tag, spec.ExecutionRequests(deposits=deposits)
+     )
+-    requests = post_spec.ExecutionRequests(
+-        deposits=_to_post_fork_deposit_requests(post_spec, deposits),
++    requests = post_spec.ParentExecutionRequests(
++        deposits=deposits,
+         voluntary_exits=post_spec.VoluntaryExitRequests(
+             data=[post_spec.VoluntaryExitRequest(pubkey=xmss_pubkeys[0])]
+         ),
+@@ -300,7 +313,9 @@ def test_transition_full_last_pre_fork_payload_registration_ignored(
+     assert state.validators[validator_index].pubkey == legacy_pubkey
+ 
+     block = _build_block_on_full_parent(
+-        post_spec, state, post_spec.ExecutionRequests(validator_pq_registrations=registrations)
++        post_spec,
++        state,
++        post_spec.ParentExecutionRequests(validator_pq_registrations=registrations),
+     )
+     post_spec.process_block(state, block)
+     block.state_root = state.hash_tree_root()
+diff --git a/tests/core/pyspec/eth_consensus_specs/test/izar/unittests/__init__.py b/tests/core/pyspec/eth_consensus_specs/test/izar/unittests/__init__.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
+diff --git a/tests/core/pyspec/eth_consensus_specs/test/izar/unittests/test_credential_requests.py b/tests/core/pyspec/eth_consensus_specs/test/izar/unittests/test_credential_requests.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..0b2707fccf1d7ea770e62a8965c06e311d05f98c
+--- /dev/null
++++ b/tests/core/pyspec/eth_consensus_specs/test/izar/unittests/test_credential_requests.py
+@@ -0,0 +1,72 @@
++import pytest
++from ssz.exceptions import SSZValueError
++
++from eth_consensus_specs.test.context import (
++    expect_assertion_error,
++    single_phase,
++    spec_test,
++    with_izar_and_later,
++)
++
++# Runtime revision 08b6bd57e179, credential_deposit_vectors.json, vector with leaf 2781052441.
++# The tagged receipt becomes a batch by replacing the log tag with the request type.
++DEPOSIT_RECORD = bytes.fromhex(
++    "9fbc127cb79f8f0aa6dace40dc28ddb8b157e0a78a755be31ad04c9923a0cbee65cd851d527930960"
++    "00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324252627"
++    "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
++    "15cd5b07000000000403020100000000"
++)
++TOP_UP_RECORD = b"\x42" * 40 + b"\x01" + bytes(7)
++
++
++@with_izar_and_later
++@spec_test
++@single_phase
++def test_credential_wire_round_trip(spec):
++    batches = [b"\x09" + DEPOSIT_RECORD, b"\x0a" + TOP_UP_RECORD]
++    requests = spec.get_execution_requests(batches)
++    deposit = requests.deposits[0]
++    assert deposit.pubkey == DEPOSIT_RECORD[:40]
++    assert deposit.vrf_material == bytes(range(40))
++    assert deposit.withdrawal_credentials == bytes(range(32))
++    assert deposit.sweep_threshold == 123_456_789
++    assert deposit.amount == 0x01020304
++    assert requests.top_ups[0].pubkey == b"\x42" * 40
++    assert requests.top_ups[0].amount == 1
++    assert spec.get_execution_requests_list(requests) == batches
++
++    carried = spec.get_parent_execution_requests(requests)
++    assert spec.get_payload_execution_requests(carried) == requests
++    assert spec.hash_tree_root(carried) != spec.hash_tree_root(requests)
++    assert spec.ExecutionRequests.ACTIVE_FIELDS == (0, 1, 1, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 1, 1)
++
++
++@with_izar_and_later
++@spec_test
++@single_phase
++def test_credential_wire_limits_and_order(spec):
++    deposit = b"\x09" + DEPOSIT_RECORD
++    top_up = b"\x0a" + TOP_UP_RECORD
++    maximum = [b"\x09" + DEPOSIT_RECORD * 32, b"\x0a" + TOP_UP_RECORD * 32]
++    assert spec.get_execution_requests_list(spec.get_execution_requests(maximum)) == maximum
++
++    for batch in ([top_up, deposit], [deposit, deposit], [b"\x0a"], [b""]):
++        expect_assertion_error(lambda batch=batch: spec.get_execution_requests(batch))
++
++    for prefix, record in ((b"\x09", DEPOSIT_RECORD), (b"\x0a", TOP_UP_RECORD)):
++        for data in (record[:-1], record * 33):
++            with pytest.raises(SSZValueError):
++                spec.get_execution_requests([prefix + data])
++
++
++@with_izar_and_later
++@spec_test
++@single_phase
++def test_retired_request_types_rejected(spec):
++    for prefix, record in ((b"\x00", bytes(192)), (b"\x05", bytes(150)), (b"\x06", bytes(108))):
++        expect_assertion_error(lambda batch=prefix + record: spec.get_execution_requests([batch]))
++
++    # The retained types adjacent to the new ones still decode under their Izar meanings.
++    retained = [b"\x07" + bytes(40), b"\x08" + bytes(68)]
++    requests = spec.get_execution_requests(retained)
++    assert len(requests.voluntary_exits) == len(requests.sweep_thresholds) == 1

@@ -1,0 +1,93 @@
+{
+  "sources": {
+    "eips": ["0c55f3cea704764f18c982207121d5d2f928f520", "d5a394b68763d97ac45eae32bcf81aede9b47e90"],
+    "system-contracts": ["08b6bd57e179036757341c9685ce4def84101514", "ad67519a33ab16eb4e91bfd083adeb6557ec5ae2"],
+    "execution-specs": ["b10db344e0d5f55bcc2386cc1668e53ae0a30938", "370d8cba2b165287e5c99c9828ece9e869358d5a"],
+    "consensus-specs": ["8009b67c6e31401b37ec76f4cf733457b4448263", "b0ed6f5e2ab2394043b97d2c45f70fc1d4f79dc5"],
+    "paired-reference": ["aec0e656341a48d270addbe3990fff69eb6be9f8", "5475670f45a30c095adb5bfd1940616c48f18608"],
+    "reth": ["5b1888143685ba217b3e4f8c91937b6c3e02dbf5", "53a5a0710b4a6189fcc93e8743d4a1aa36221fcc"],
+    "ethlib": ["ba5e8de0139f3f998556f791192ac3718c6957c3", "808a662ccc26b390fb41665851ad7204a1f27589"]
+  },
+  "vector_sha256": "642cbfdb2ebf6dd964cb11f7db67b2d93f2e89df75774e78c41f375e42be9b2e",
+  "reported_runtime_tests": 308,
+  "reported_paired_reference_validation": {
+    "comparison_base": "496853907cf84f250319b495384c709ffab46b32",
+    "signed_blocks": 33,
+    "envelopes": 3,
+    "artifact_digests": 50,
+    "geth_import_source": "7279a34ee43a4ab3c4243eabe5be548226149acf"
+  },
+  "reported_reth_naming_validation": {
+    "darwin_evm_library_tests": 38,
+    "linux_elf_oci_source": "53a5a0710b4a6189fcc93e8743d4a1aa36221fcc"
+  },
+  "reported_model_validation": {
+    "lean": "4.36.0",
+    "theorems": 13,
+    "funding_transitions": 39,
+    "scoped_declarations": 319,
+    "scoped_findings": 0,
+    "library_declarations": 166134,
+    "library_findings": 0
+  },
+  "reported_native_replay": {
+    "producer": "cfe129d82edbfc1bd80d3d0894a57167565c62df",
+    "producer_base": "490a991a9cfef9be57ad599f67e3bd2a1401b6ec",
+    "lighthouse": "907118e785f73a7d54281ddac5ad902219979f3a",
+    "lighthouse_tree": "185bbd19c5dc528cf9188036503cc50aad5eaf45",
+    "lighthouse_base": "c2b63ed1648763d151beafd86c97abcbb192747e",
+    "lighthouse_arm64_sha256": "bf1a65871f699a8c9165f087c66a95ea551a806eed0d9908393162ad0bf7fb8b",
+    "lighthouse_rust": "1.99.1",
+    "corpora": [
+      ["Original", 33, 3, 34],
+      ["Full Heze parent", 33, 4, 34],
+      ["Funding", 33, 3, 34],
+      ["Nested legacy", 33, 3, 34],
+      ["Aligned cap", 35, 5, 36]
+    ],
+    "aligned_report_sha256": "ba374ad5aac3dcdd30337592f3d4b00fb49720bbf1328df5728f9e80fa1415ff",
+    "aligned_state_root": "0x21401dd1269e4b17f85160517a6d0b00d83165063d2f7a97203f51105625b9a3",
+    "aligned_geth_records_sha256": "c6067552f1ca331aa62bfa7da919d7670a9c56abe417668b0d6aeb3aa075c83c",
+    "aligned_reth_darwin_sha256": "ea5d982494fa9512cbb737e887fa4e53f87cde56bd45c46612518a9333290cb6",
+    "aligned_reth_blocks": 5,
+    "aligned_reth_transactions": 96
+  },
+  "key_encoding_clarification": {
+    "lean_xmss_specs": "1ae569807d1783f778be35db40db5a3456584216",
+    "reviewed_eip": "f2abb8d1f5852c7ff97474e521e033b354ce6373",
+    "comparison": "fa5bb10b64272f76b3cf88226a57e062f10c7cd2",
+    "comparison_base": "0698104fe1f76aecddade0687bf3877e0d0ef77d",
+    "report_sha256": "6f8486f24d46d2c649f2cc5343a60eabbb42622086f64cb25219793beaa4b1d9",
+    "separate_runtime_candidate": "8d200d8073db272c641d8e52fcc5448280c9c8c6"
+  },
+  "reported_offline_milestones": {
+    "epoch_package": "b5992d1b6f2b786f2313834c98fb3b73496306f7",
+    "epoch_lighthouse": "96e5a430742cd18cbc441b25404298a86ded1dfd",
+    "empty_package": "76e504ab0c9ba539142f3b5ab179cb2bcdac430d",
+    "empty_lighthouse": "c5c372e6aad09fa45c48e1758a79cc048f510071",
+    "full_package": "7695e92da43cf097cb8315020a9e0f7991a91254",
+    "full_lighthouse": "293f112edad5d68c1f0b6089630110e385aa2862",
+    "restore_package": "3c76d4b346b84763e58cd860ebb9108b08d290c2",
+    "restore_lighthouse": "4717156bc0d12a80b2d91cd264c69b8ff9219d28",
+    "recovery_package": "0698104fe1f76aecddade0687bf3877e0d0ef77d",
+    "recovery_tree": "49c95675706cd45baca571089a80b3e5790fb116",
+    "recovery_lighthouse": "fb9d022c240f65c7d6cf697995f44b1810f5a519",
+    "recovery_lighthouse_tree": "959fb301d61b7aea26d87e8295d614cf470153a7",
+    "recovery_arm64_sha256": "34bbd8f578e9c7acecbafc6d31ed4db673572ec465cda0d0ad95377be85e2835",
+    "queue_report_sha256": "c2eef070a69242e3e39a1def4100f6fcefe9f64755f1cd83909bf3bea4b3e9a0",
+    "full_report_sha256": "b28c20ff8208c679c76fdbb07a5f91cf76c1b5cfc30201e96b6393ae46aa103d"
+  },
+  "reviewed_builder_candidate": {
+    "runtime": "2911559a0221adbed1fe37c721d7aeed4e3466bf",
+    "el": "3ee2a2f23f0f6907c5829ac51ba097eef68b2ace",
+    "cl": "f7a8eaeb492e6b7bc343858b7f23836d1ea31f9f",
+    "producer_base": "fa5bb10b64272f76b3cf88226a57e062f10c7cd2",
+    "adapter_sha256": "abd3b7573f183dcd32691a3aa6f7d20e9410272563eb7c10db0ff82bead0e617",
+    "witness_sha256": "607321d5438875c991da4ba3746f39e21861643f5780bc7ba69b1cd9c8473712",
+    "manifest_sha256": "bedae0af800b3e64abc2efb6b8833fa8ab7bb5f1c63a1d4ea75c5fe70587833f",
+    "checkpoint_implementation": "b6cef35026ba311637af3145eb464070684fd9cd",
+    "cutoff_cl": "4ef1d63a93a5aad302a2e65b698345eec0d3ae22",
+    "cutoff_cl_base": "ffdee91bc529d85bde905862d355442416a2e0b4",
+    "cutoff_archive_sha256": "33fcc317a3aa5448e1cb8c6a391f887ab213d15e045b4495900d2804f011a52e"
+  }
+}

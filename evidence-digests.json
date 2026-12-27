@@ -1,0 +1,10 @@
+{
+  "fresh-builder-signed-fixture-archive": {
+    "sha256": "8b0661ee1280b9b563d022785dc66514bad3bb07570a57f4f5837c4c01aec2b5",
+    "availability": "Separate access required"
+  },
+  "full-parent-cutoff-signed-fixture-archive": {
+    "sha256": "33fcc317a3aa5448e1cb8c6a391f887ab213d15e045b4495900d2804f011a52e",
+    "availability": "Separate access required"
+  }
+}
