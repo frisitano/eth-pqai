@@ -11,11 +11,15 @@ git submodule update --init --recursive
 git submodule status --recursive
 ```
 
-The parent records exact Git commits for the EIPs, runtime, typed model,
-documentation source and offline producer. Their common branch is a source
-locator. The EIPs and model selected for reading are reviewed candidates.
-Execution and consensus specs remain patches against the bases in
-[sources.json](sources.json).
+The parent pins the EIPs, runtime, typed model, documentation source, offline
+producer and consensus specs to exact commits. Plain submodule update checks
+out those commits. Use `eth-pqai/main` to find candidate updates for review.
+The EL patch uses its pinned upstream base until a reviewed EL source is
+available on the component fork.
+
+The cumulative EL and CL patches are independent verification inputs.
+Apply each patch only in a disposable checkout at its recorded clean base.
+The pinned CL submodule already contains the full-cutoff result.
 
 ## Documentation inputs
 
@@ -51,7 +55,7 @@ applying the patch.
 set -eu
 root=$(pwd)
 work=$(mktemp -d)
-git clone --no-tags --depth 2 --single-branch --branch eth-pqai/consensus-specs \
+git clone --no-tags --depth 2 --single-branch --branch eth-pqai/main \
   https://github.com/frisitano/consensus-specs.git "$work/consensus-specs"
 cd "$work/consensus-specs"
 test "$(git rev-parse HEAD)" = 89620c75bcc83fcf9c19f790e9220bacf68e215b

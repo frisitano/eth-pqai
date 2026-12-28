@@ -11,7 +11,8 @@
     "patch": "patches/consensus-specs/consensus-specs-izar.patch",
     "sha256": "c8e8702152f3a4884b015b2a73c05f784ee81c67f17a241602ad78eadceb4de9",
     "result_tree": "5a6d7045c562672646f3ac0f65548c14a69c509b",
-    "previous_ref": "refs/heads/eth-pqai/consensus-specs"
+    "previous_ref": "refs/heads/eth-pqai/consensus-specs",
+    "submodule": "components/consensus-specs"
   },
   "replay-source": {
     "scope": "Offline producer source subset",

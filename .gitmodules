@@ -23,3 +23,8 @@
 	url = https://github.com/frisitano/ethereum-package.git
 	branch = eth-pqai/main
 	shallow = true
+[submodule "consensus-specs"]
+	path = components/consensus-specs
+	url = https://github.com/frisitano/consensus-specs.git
+	branch = eth-pqai/main
+	shallow = true
