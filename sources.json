@@ -106,5 +106,14 @@
     "ref": "refs/heads/feat/pq-registry",
     "commit": "4f7bc49656fa55dab4c2ec8ef5dedada2159ebb6",
     "tree": "fe4d5ff96827e0bde3f363e62a49b8b996ee1da7"
+  },
+  "reth": {
+    "scope": "Optional Reth execution client source",
+    "origin": "https://github.com/frisitano/reth.git",
+    "ref": "refs/heads/eth-pqai/main",
+    "commit": "946ca3342b1f6e06869f4d9dc350aa8050024a2d",
+    "tree": "63d681e2851097b42e9a469d761adaa94cdecdcf",
+    "base_commit": "5e3d3948f9fe3e895ba216be2e5a2988bdd4e778",
+    "submodule": "components/reth"
   }
 }
