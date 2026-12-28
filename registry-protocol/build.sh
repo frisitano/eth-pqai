@@ -16,10 +16,9 @@ cp -R "$root/book" "$output/book-src"
 mkdir "$output/deck-src"
 cp "$root"/deck/{package.json,pnpm-lock.yaml,slides.md,style.css,check.mjs,index.html} "$output/deck-src"
 cp -R "$root/deck/components" "$output/deck-src/components"
-ln -s "$output/generated" "$output/book-src/src/generated"
-mkdir -p "$output/book-src/src/patches"
-cp "$root/../patches/execution-specs/protocol.patch" "$output/book-src/src/patches/execution-specs.patch"
-cp "$root/../patches/consensus-specs/consensus-specs-izar.patch" "$output/book-src/src/patches/consensus-specs.patch"
+mkdir "$output/public-source-inputs"
+python3 "$root/generate-pages.py" "$root/.." "$output/public-source-inputs" "$output/book-src"
+rm "$output/book-src/src/el-protocol-view.diff"
 
 python3 - "$output" <<'PY'
 from pathlib import Path

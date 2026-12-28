@@ -62,5 +62,19 @@
     "reviewed_commit": "3ee2a2f23f0f6907c5829ac51ba097eef68b2ace",
     "reviewed_tree": "2a419f66ed9c342e4774f964b7180b9da5e4033f",
     "result_tree": "5439db9252b07da5bf4c62edf27a6eb1c7d48e65"
+  },
+  "registry-eip": {
+    "scope": "Latest public registry-eip review source",
+    "origin": "https://github.com/frisitano/EIPs.git",
+    "ref": "refs/heads/draft/system-registry",
+    "commit": "77b85685c71dfa7f3dce8bf6d28fc9b7497e9b04",
+    "tree": "93131f22775ebacaa6b3d11c9412710f124fa2c9"
+  },
+  "registry-assembly": {
+    "scope": "Latest public registry-assembly review source",
+    "origin": "https://github.com/frisitano/sys-asm.git",
+    "ref": "refs/heads/feat/pq-registry",
+    "commit": "4f7bc49656fa55dab4c2ec8ef5dedada2159ebb6",
+    "tree": "fe4d5ff96827e0bde3f363e62a49b8b996ee1da7"
   }
 }

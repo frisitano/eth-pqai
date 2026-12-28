@@ -2,7 +2,17 @@
 
 This package contains a detailed mdBook and a Slidev presentation. Both draw from the same generated excerpts, fixture tables and diagrams. Its build runs separately from the Marp catalogue and its Pages workflow.
 
-## Build locally
+## GitHub Pages
+
+The public [mdBook](https://frisitano.github.io/eth-pqai/book/) and
+[Slidev deck](https://frisitano.github.io/eth-pqai/slides/) build from
+the published source pins in the repository source map.
+
+```sh
+nix-shell registry-protocol/shell.nix --run 'bash registry-protocol/build-pages.sh /path/to/output /eth-pqai'
+```
+
+## Build the historical walkthrough deck
 
 1. Put Git repositories named `eips`, `system-contracts`, `ethlib`, `execution-specs` and `consensus-specs` under one input directory. Make the exact objects in [inputs.json](inputs.json) available in those repositories. The build reads blobs from those revisions using Git. It does not need checked-out branches or a remote connection to the source repositories. Obtain the objects from reviewed local copies if the commits are awaiting publication.
 2. From the slides repository root, run the pinned shell and build. The output directory must be new.

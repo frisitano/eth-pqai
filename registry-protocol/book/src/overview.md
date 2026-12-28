@@ -1,9 +1,23 @@
-# Standalone registry and credential deposits
+# EIP
 
-The proposal deploys two contracts and specifies them in separate EIPs. The generic registry owns persistent key-value state and writer grants. EIP-8394 defines a separate credential deposit contract that uses the registry, admits funding and preregistration, and emits receipts for execution-layer (EL) requests. The consensus layer (CL) processes those requests under its own validator and pending-funding rules.
+The System Registry stores values and writer permissions. The Deposit
+Contract uses it for validator admission and emits receipts for EL requests.
 
-Deploying a replacement deposit can preserve persistent registry values. The fork must coordinate the old contract's admission paths, the writer grants, the receipt emitter and the address binding of pending commitments. The generic registry can serve other approved writers. Its authority model gives each enabled writer access to every value key.
+## Current drafts
 
-The [original breakout deck](https://github.com/frisitano/slides/blob/c23c3c7ca2da26fd8455283e19f4d1560e32aff8/presentations/eip-8394-cl-breakout/slides.md) and [operator EIP proposal](https://github.com/frisitano/EIPs/pull/12968) provide design history. The reviewed standalone design moves occupancy into an independent contract. The historical [system-contracts prototype](https://github.com/frisitano/system-contracts/pull/2) informed receipt forwarding and external lookups. See [reviewed candidate sources](evidence.md#latest-reviewed-candidate-sources) for the forward offline design and [accepted reproduction anchors](evidence.md#accepted-historical-and-reproduction-anchors) for the historical replay and measurements.
+- [System Registry](eip-key-value-registry.md)
+- [Deposit Contract](eip-8394.md)
 
-Read the [standalone registry](registry.md) for the call boundary and [credential deposit admission](deposit.md) for state transitions. The [Izar handoff](transition.md) describes when the fork opens admission and defines the [CL request types](transition.md#cl-request-types). The [technical presentation](../slides/) uses the same generated source excerpts and reviewed figures when built as part of the complete package.
+## Follow one validator deposit
+
+| Step | What to look for |
+| --- | --- |
+| [System Registry](registry.md) | The deposit contract reads the occupancy word and needs a writer grant to change it. |
+| [Validator deposits](deposit.md) | The GEAS implementation checks payment, capacity, key occupancy and proof before it emits the deposit record. |
+| [Execution Specs](transition.md) | The EL turns the successful receipt log into a deposit request and commits the batch. |
+| [Consensus Specs](consensus.md) | The CL checks the parent commitment and appends an admitted deposit to its pending queue. |
+| [EthLib](ethlib.md) | The typed model specifies the registry and deposit state transitions. |
+| [Run the harness tests](test-guide.md) | Check the source pins and patch trees, build the docs, or run the signed offline fixture with the exact inputs. |
+
+See
+[Builder deposits](builder-deposits.md) for the separate onboarding candidate.
