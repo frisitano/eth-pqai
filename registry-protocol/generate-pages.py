@@ -2,7 +2,7 @@
 
 import hashlib
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import subprocess
 import sys
@@ -35,6 +35,20 @@ def write(name, content):
 def fenced(text, language):
     fence = "`" * max(3, 1 + max(map(len, re.findall(r"`+", text)), default=0))
     return f"{fence}{language}\n{text.rstrip()}\n{fence}"
+
+
+def local_eip_image(match, component):
+    target, separator, fragment = match[2].partition("#")
+    if not target.startswith("../assets/"):
+        return match[0]
+    asset = PurePosixPath(target.removeprefix("../"))
+    if ".." in asset.parts:
+        raise ValueError(f"Invalid relative EIP image path: {target}")
+    local = PurePosixPath("eip-images", component) / asset.relative_to("assets")
+    destination = out / local
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_bytes(blob(component, asset.as_posix()))
+    return f"{match[1]}(generated/{local.as_posix()}{separator}{fragment})"
 
 
 def eip_links(match):
@@ -73,6 +87,8 @@ for draft, key, header in (
     component = "registry-eip" if key == "registry" else "eips"
     source_path = "EIPS/eip-draft_system_registry.md" if key == "registry" else f"EIPS/{draft}.md"
     _, metadata, body = blob(component, source_path).decode().split("---\n", 2)
+    body = re.sub(r"(!\[[^\]\n]*\])\(([^)\s]+)\)",
+                  lambda match: local_eip_image(match, component), body)
     body = re.sub(r"\]\(([^)\s]+)\)", eip_links, body)
     revision = sources[component]["commit"]
     author = next((line.removeprefix("author: ") for line in metadata.splitlines()
