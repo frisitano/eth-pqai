@@ -4,15 +4,29 @@ This source set includes one patch each for the execution and consensus specs,
 published mdBook and Slidev source, and exact references to the public component
 sources. See [sources.json](sources.json) for the origin refs, commit IDs and trees.
 
+## Component checkout
+
+```sh
+git submodule update --init --recursive
+git submodule status --recursive
+```
+
+The parent records exact Git commits for the EIPs, runtime, typed model,
+documentation source and offline producer. Their common branch is a source
+locator. The EIPs and model selected for reading are reviewed candidates.
+Execution and consensus specs remain patches against the bases in
+[sources.json](sources.json).
+
 ## Documentation inputs
 
 The [book source](registry-protocol/book/src/SUMMARY.md) and
 [Slidev source](registry-protocol/deck/slides.md) come from the publication
-listed in the source map. Their original generator requires the separate
+listed in the source map. The [public Pages build](registry-protocol/build-pages.sh) reads pinned public
+Git objects. The historical walkthrough generator requires the separate
 historical Git objects listed in [inputs.json](registry-protocol/inputs.json)
 and the locked renderer dependencies. The public source refs identify the
 published components; historical fixture revisions still require their own
-access. A public-only documentation build is pending.
+access.
 
 ## Execution Specs
 

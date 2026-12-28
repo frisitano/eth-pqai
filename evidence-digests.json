@@ -1,10 +1,19 @@
 {
   "fresh-builder-signed-fixture-archive": {
     "sha256": "8b0661ee1280b9b563d022785dc66514bad3bb07570a57f4f5837c4c01aec2b5",
-    "availability": "Separate access required"
+    "availability": "Separate access required",
+    "source_lane": {
+      "execution-specs": "3ee2a2f23f0f6907c5829ac51ba097eef68b2ace",
+      "consensus-specs": "f7a8eaeb492e6b7bc343858b7f23836d1ea31f9f",
+      "system-contracts": "2911559a0221adbed1fe37c721d7aeed4e3466bf"
+    }
   },
   "full-parent-cutoff-signed-fixture-archive": {
     "sha256": "33fcc317a3aa5448e1cb8c6a391f887ab213d15e045b4495900d2804f011a52e",
-    "availability": "Separate access required"
+    "availability": "Separate access required",
+    "source_lane": {
+      "consensus-specs": "4ef1d63a93a5aad302a2e65b698345eec0d3ae22",
+      "historical_execution_records_sha256": "5357f7e3fa7c926cd6cbf4217eae75a7be22a987ba2d94f5ef854c08a9d835f2"
+    }
   }
 }

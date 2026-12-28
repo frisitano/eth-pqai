@@ -1,0 +1,25 @@
+[submodule "eips"]
+	path = components/eips
+	url = https://github.com/frisitano/EIPs.git
+	branch = eth-pqai/main
+	shallow = true
+[submodule "typed-model"]
+	path = components/typed-model
+	url = https://github.com/frisitano/EthLib.git
+	branch = eth-pqai/main
+	shallow = true
+[submodule "runtime"]
+	path = components/runtime
+	url = https://github.com/frisitano/system-contracts.git
+	branch = eth-pqai/main
+	shallow = true
+[submodule "documentation"]
+	path = components/documentation
+	url = https://github.com/frisitano/slides.git
+	branch = eth-pqai/main
+	shallow = true
+[submodule "replay-source"]
+	path = components/replay-source
+	url = https://github.com/frisitano/ethereum-package.git
+	branch = eth-pqai/main
+	shallow = true

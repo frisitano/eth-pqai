@@ -1,8 +1,6 @@
 # System Contracts
 
-The Registry GEAS pages use the [upstream implementation PR](https://github.com/ethereum/sys-asm/pull/65).
-The Deposit Contract and Python reference pages use the published System Contracts source.
-The Registry constructor grants the system caller write access at deployment.
+The Registry GEAS pages show the [upstream implementation proposal](https://github.com/ethereum/sys-asm/pull/65), including its initial system writer grant. The published System Contracts runtime pin retains its original constructor. Deposit Contract and Python reference pages use that pin.
 
 ## Full GEAS and Python sources
 

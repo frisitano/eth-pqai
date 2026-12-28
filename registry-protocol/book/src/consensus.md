@@ -1,7 +1,7 @@
 # Consensus Specs
 
-[Read the active protocol patch](consensus-specs-patch.md).
+[Read the full-parent cutoff patch](consensus-specs-patch.md).
 
-See the [EIP-8394 specification](eip-8394.md#specification) for request handling
-and parent commitments. The patch manifest identifies the fresh-builder and
-full-parent cutoff lanes separately.
+The fresh-builder fixture used a separate consensus revision. See the
+[fixture source lanes](https://github.com/frisitano/eth-pqai/blob/main/evidence-digests.json)
+for their original bindings.
