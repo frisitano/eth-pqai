@@ -33,3 +33,8 @@
 	url = https://github.com/frisitano/execution-specs.git
 	branch = eth-pqai/main
 	shallow = true
+[submodule "reth"]
+	path = components/reth
+	url = https://github.com/frisitano/reth.git
+	branch = eth-pqai/main
+	shallow = true
