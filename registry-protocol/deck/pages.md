@@ -9,6 +9,17 @@ theme: default
 
 ---
 
+# Why split the registry and deposit contract?
+
+- **Front-running** → track used keys in a registry and reject repeat deposits.
+- **Preregistration** → reserve the key and lock in the deposit settings before funding.
+- **H\*** needs the registry to mark forwarded keys as spent. **I\*** needs the new deposit contract.
+- A future deposit contract can reuse the same registry.
+
+[Source pins](https://github.com/frisitano/eth-pqai/blob/main/sources.json) · [Replay evidence](https://github.com/frisitano/eth-pqai/blob/main/evidence-digests.json)
+
+---
+
 # System Registry
 
 - Permissionless reads of 32-byte values
