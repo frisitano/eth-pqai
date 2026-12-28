@@ -1,0 +1,21 @@
+{
+  "scheduled-reference": {
+    "scope": "Offline scheduled EL and signed CL reference replay",
+    "execution-environment": {
+      "platform": "darwin-arm64",
+      "python": "3.12.12",
+      "uv": "0.13.4"
+    },
+    "outputs": {
+      "first-open-input.json": "3133418a5e1a5e22e8b1bd7e09b69bb361a011044842f6f4c5490298da4d01c7",
+      "first-open-witness.json": "c978ad67bd37c7567aa28cd56e8d830181264dfc39e4ccc5f7d98ca0ebc4da7e",
+      "consensus/manifest.json": "68d873c8c84bf01c5ceae3de7e92b9baa41b87cc19cc768f2f40c39596f13815"
+    },
+    "driver": {
+      "path": "examples/registry-deposit/offline/scheduled_native_replay.py",
+      "sha256": "0a263ec30d605494233640dfd98159e26bac535a60a321368a8c787850cbfb6f",
+      "dependencies": "examples/registry-deposit/offline/scheduled-replay-dependencies.json",
+      "dependencies_sha256": "8c347a96d4a101bc61388b8904a9d2dd3b2c9b5b4bf6d0e90ae04bb3dea8de0e"
+    }
+  }
+}

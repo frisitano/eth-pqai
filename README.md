@@ -37,39 +37,89 @@ The EL pin carries native Bogota and Izar fork behavior and the t8n/EEST
 source changes. The exact [source binding](sources.json) records the public
 derivative, reviewed original, patch digest and clean upstream base.
 
-To verify the EL patch, fetch the named source branch with two commits of
-history, verify its exact tip and parent, then check out the clean base in a
-disposable repository. Verify the base tree and patch SHA-256 before applying
-with `git apply --index`. Compare `git write-tree` with the recorded result.
-
 The CL patch represents full-parent cutoff source. The [historical fixture
 bindings](evidence-digests.json) retain their original revisions. The current
 EL and CL source pins do not establish a combined replay result.
 
-## Verify the consensus-specs patch
+## Verify a checkout
 
-From this directory, use Git and SHA-256 tooling. The commands use a
-disposable checkout and verify the branch tip, its base, and the result of
-applying the patch.
+From the repository root with Git and Python 3.9 or newer:
 
 ```sh
-set -eu
-root=$(pwd)
-work=$(mktemp -d)
-git clone --no-tags --depth 2 --single-branch --branch eth-pqai/main \
-  https://github.com/frisitano/consensus-specs.git "$work/consensus-specs"
-cd "$work/consensus-specs"
-test "$(git rev-parse HEAD)" = 89620c75bcc83fcf9c19f790e9220bacf68e215b
-test "$(git rev-parse HEAD^)" = b0ed6f5e2ab2394043b97d2c45f70fc1d4f79dc5
-git checkout --detach b0ed6f5e2ab2394043b97d2c45f70fc1d4f79dc5
-test "$(git rev-parse HEAD^{tree})" = ba4ec595de547e4175a635f6fa7cbe5a31f3af3f
-patch="$root/patches/consensus-specs/consensus-specs-izar.patch"
-printf '%s  %s\n' c8e8702152f3a4884b015b2a73c05f784ee81c67f17a241602ad78eadceb4de9 "$patch" \
-  | shasum -a 256 -c -
-git apply --index --check "$patch"
-git apply --index "$patch"
-test "$(git write-tree)" = 5a6d7045c562672646f3ac0f65548c14a69c509b
+python3 tools/verify.py sources
+git submodule update --init --recursive
+python3 tools/verify.py sources --worktrees
+python3 tools/verify.py patches
 ```
+
+The source check matches the Git links and submodule configuration to
+`sources.json`. The worktree check also verifies commit and tree identities,
+including optional Reth source, and rejects tracked modifications. The patch
+check fetches only the exact public base commits into temporary repositories,
+verifies patch SHA-256, and compares the applied trees with the manifest.
+Use `patches execution-specs` or `patches consensus-specs` to verify one patch.
+
+To validate a fixture archive supplied through an authorized channel, pass
+its lane and local file. The verifier reads only the archive bytes and
+does not extract or execute them.
+
+```sh
+python3 tools/verify.py fixture fresh-builder-signed-fixture-archive /path/to/archive
+```
+
+Build the public book and slides using the pinned documentation environment:
+
+```sh
+nix-shell registry-protocol/shell.nix --run 'bash registry-protocol/build-pages.sh _site /eth-pqai'
+```
+
+## Scheduled offline reference replay
+
+The [scheduled replay driver](components/replay-source/examples/registry-deposit/offline/SCHEDULED-REPLAY.md)
+comes from the pinned replay-source submodule. Its dependency manifest
+identifies the exact EL, CL, and runtime revisions and lock digests.
+[replay-pins.json](replay-pins.json) binds the driver, its dependency manifest,
+and the recorded output identities. These historical replay sources are
+separate from the current EL and CL submodule tips.
+
+Check the source objects in authorized local Git repositories before
+provisioning the two separate locked Python environments described in the
+driver instructions.
+
+```sh
+python3 tools/verify.py replay-sources scheduled-reference \
+  --execution-specs "$EELS_GIT" --consensus-specs "$CL_GIT" \
+  --system-contracts "$RUNTIME_GIT"
+```
+
+Prepare the two environments in a fresh private directory outside the
+checkout. Provide the pinned Python and uv from `replay-pins.json` and a
+local package cache populated for the two reviewed locks. Preparation runs
+offline, generates the CL reference modules, and checks their digests.
+
+```sh
+python3 tools/verify.py prepare-replay scheduled-reference \
+  --execution-specs "$EELS_GIT" --consensus-specs "$CL_GIT" \
+  --system-contracts "$RUNTIME_GIT" \
+  --python "$PINNED_PYTHON" --uv "$PINNED_UV" --output "$REPLAY_WORK"
+```
+
+Run the checked-in driver with authorized local inputs and a fresh result
+directory. The phased input and expected witness must be separate files.
+
+```sh
+driver=components/replay-source/examples/registry-deposit/offline/scheduled_native_replay.py
+PYTHONPATH="$REPLAY_WORK/cl/tests/core/pyspec" "$REPLAY_WORK/cl/.venv/bin/python" "$driver" \
+  --input "$PRIVATE_PHASED_INPUT" --expected-witness "$PRIVATE_EL_WITNESS" \
+  --config "$REPLAY_WORK/cl/configs/minimal.yaml" --el-source "$REPLAY_WORK/el" \
+  --el-python "$REPLAY_WORK/el/.venv/bin/python" --output "$REPLAY_WORK/result"
+python3 tools/verify.py replay-outputs scheduled-reference "$REPLAY_WORK/result"
+```
+
+This profile uses the normal reference transitions and checks the observed
+outputs against the recorded witnesses. The phased input and expected
+witness are supplied separately. It requires no Engine endpoint or optional
+execution client.
 
 ## Scope
 

@@ -15,13 +15,13 @@
     "submodule": "components/consensus-specs"
   },
   "replay-source": {
-    "scope": "Offline producer source subset",
+    "scope": "Source-only offline producer and scheduled reference replay driver",
     "origin": "https://github.com/frisitano/ethereum-package.git",
     "ref": "refs/heads/eth-pqai/main",
-    "commit": "a6aab0b3cf3f6c9f84afc068c587cfbf02ffb5e7",
-    "tree": "f4cba9c04a4b72e0eee403785a2b2cdad96e5bdf",
+    "commit": "1f71b6d806712b2eb14acd9a56521c20ef5a1fc2",
+    "tree": "1701cda062f87214e9920b8dbca82e478220b65c",
     "previous_ref": "refs/heads/eth-pqai/replay",
-    "base_commit": "676b35b7ba2948121387b3793fb0464d76c5b5c1",
+    "base_commit": "a6aab0b3cf3f6c9f84afc068c587cfbf02ffb5e7",
     "submodule": "components/replay-source"
   },
   "eips": {
