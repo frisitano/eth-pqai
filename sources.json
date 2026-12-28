@@ -115,5 +115,23 @@
     "tree": "63d681e2851097b42e9a469d761adaa94cdecdcf",
     "base_commit": "5e3d3948f9fe3e895ba216be2e5a2988bdd4e778",
     "submodule": "components/reth"
+  },
+  "geth": {
+    "scope": "Optional geth reference client source",
+    "origin": "https://github.com/frisitano/go-ethereum.git",
+    "ref": "refs/heads/eth-pqai/main",
+    "commit": "676d8fe4e8a1e34fd48bdc3e226903e3bd8cfccc",
+    "tree": "cc1cdb6cbb8890ee87d61d0f80c66f9cda3c05e8",
+    "base_commit": "137e737c1d3b6083061ea351ffdc3e70f5c1b934",
+    "submodule": "components/geth"
+  },
+  "lighthouse": {
+    "scope": "Optional lighthouse reference client source",
+    "origin": "https://github.com/frisitano/lighthouse.git",
+    "ref": "refs/heads/eth-pqai/main",
+    "commit": "2ad0366d5a105035babf7699f8f9d95f6697810f",
+    "tree": "ed48f86ef77eff3ae4fd72581a42ec1280c23d6b",
+    "base_commit": "7d26fd3ecbb38395e62c3b45c81c4ae7055a53ba",
+    "submodule": "components/lighthouse"
   }
 }

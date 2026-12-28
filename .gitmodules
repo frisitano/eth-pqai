@@ -38,3 +38,13 @@
 	url = https://github.com/frisitano/reth.git
 	branch = eth-pqai/main
 	shallow = true
+[submodule "geth"]
+	path = components/geth
+	url = https://github.com/frisitano/go-ethereum.git
+	branch = eth-pqai/main
+	shallow = true
+[submodule "lighthouse"]
+	path = components/lighthouse
+	url = https://github.com/frisitano/lighthouse.git
+	branch = eth-pqai/main
+	shallow = true
