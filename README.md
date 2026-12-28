@@ -12,14 +12,13 @@ git submodule status --recursive
 ```
 
 The parent pins the EIPs, runtime, typed model, documentation source, offline
-producer and consensus specs to exact commits. Plain submodule update checks
+producer, execution specs and consensus specs to exact commits. Plain submodule update checks
 out those commits. Use `eth-pqai/main` to find candidate updates for review.
-The EL patch uses its pinned upstream base until a reviewed EL source is
-available on the component fork.
+Both spec submodules already contain their respective applied patch trees.
 
 The cumulative EL and CL patches are independent verification inputs.
 Apply each patch only in a disposable checkout at its recorded clean base.
-The pinned CL submodule already contains the full-cutoff result.
+The pinned EL and CL submodules are ready for source inspection as checked out.
 
 ## Documentation inputs
 
@@ -34,16 +33,18 @@ access.
 
 ## Execution Specs
 
-The EL patch represents the fresh-builder source. Fetch the official
-`devnets/hegota/1` branch with at least three commits of history and verify
-that the fetched tip exactly matches `transport_tip` in the source map.
-Verify that the pinned EL base is an ancestor, then check out that base and
-verify its tree. Check the patch SHA-256, apply it with `git apply --index`,
-and compare `git write-tree` with `result_tree`.
+The EL pin carries native Bogota and Izar fork behavior and the t8n/EEST
+source changes. The exact [source binding](sources.json) records the public
+derivative, reviewed original, patch digest and clean upstream base.
 
-The CL patch below represents full-parent cutoff source. The two patches
-cover separate source lanes and carry no combined replay result.
+To verify the EL patch, fetch the named source branch with two commits of
+history, verify its exact tip and parent, then check out the clean base in a
+disposable repository. Verify the base tree and patch SHA-256 before applying
+with `git apply --index`. Compare `git write-tree` with the recorded result.
 
+The CL patch represents full-parent cutoff source. The [historical fixture
+bindings](evidence-digests.json) retain their original revisions. The current
+EL and CL source pins do not establish a combined replay result.
 
 ## Verify the consensus-specs patch
 

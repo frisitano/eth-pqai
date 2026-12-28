@@ -66,19 +66,32 @@
     "submodule": "components/documentation"
   },
   "execution-specs": {
-    "scope": "Fresh-builder source derivative; includes separately cleared embedded runtime and vector files",
-    "origin": "https://github.com/ethereum/execution-specs.git",
-    "ref": "refs/heads/devnets/hegota/1",
-    "transport_tip": "8f251b1893d798e4477fd5ffabb50683e4307d87",
+    "scope": "Native Bogota and Izar registry/deposit behavior with t8n and EEST source support",
+    "origin": "https://github.com/frisitano/execution-specs.git",
+    "ref": "refs/heads/eth-pqai/main",
     "base": {
       "commit": "370d8cba2b165287e5c99c9828ece9e869358d5a",
       "tree": "ee39241205bfaaf14f114bb92ff99218044bcc1b"
     },
     "patch": "patches/execution-specs/protocol.patch",
-    "sha256": "3b3cba096e797080d518ed75e6928bc5aba7b5e9c8c5ed81616af577c076bf46",
-    "reviewed_commit": "3ee2a2f23f0f6907c5829ac51ba097eef68b2ace",
-    "reviewed_tree": "2a419f66ed9c342e4774f964b7180b9da5e4033f",
-    "result_tree": "5439db9252b07da5bf4c62edf27a6eb1c7d48e65"
+    "sha256": "9968cd59a460bb27c61754a94079c28602275eeba3b9e0ad49be549bcb63dfb1",
+    "reviewed_commit": "48dc2a6217dd196141ccbee126d8a0e5a568d0b6",
+    "reviewed_tree": "4a5409cc06ff7d17ac33271fca7c28607e319eb2",
+    "result_tree": "7b6c7ddc5189a601c43c38af302b9fee0bf39cf3",
+    "commit": "15bcdae4875236b1d529abb0bd040747f58ded0e",
+    "tree": "7b6c7ddc5189a601c43c38af302b9fee0bf39cf3",
+    "submodule": "components/execution-specs",
+    "upstream_base_transport": {
+      "origin": "https://github.com/ethereum/execution-specs.git",
+      "ref": "refs/heads/devnets/hegota/1",
+      "tip": "8f251b1893d798e4477fd5ffabb50683e4307d87"
+    },
+    "previous_fresh_builder_patch": {
+      "sha256": "3b3cba096e797080d518ed75e6928bc5aba7b5e9c8c5ed81616af577c076bf46",
+      "reviewed_commit": "3ee2a2f23f0f6907c5829ac51ba097eef68b2ace",
+      "reviewed_tree": "2a419f66ed9c342e4774f964b7180b9da5e4033f",
+      "result_tree": "5439db9252b07da5bf4c62edf27a6eb1c7d48e65"
+    }
   },
   "registry-eip": {
     "scope": "Latest public registry-eip review source",

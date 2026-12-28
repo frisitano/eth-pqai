@@ -1,5 +1,5 @@
 diff --git a/src/ethereum/forks/bogota/fork.py b/src/ethereum/forks/bogota/fork.py
-index d9ac94f7315d8020597338aba9e4b2647a844b60..1f7ccf150797ef3057c0ff31696aac73b1fd972c 100644
+index d9ac94f7315d8020597338aba9e4b2647a844b60..becef09e612cdb75b42ce3099baaf181e5446357 100644
 --- a/src/ethereum/forks/bogota/fork.py
 +++ b/src/ethereum/forks/bogota/fork.py
 @@ -12,11 +12,11 @@ Entry point for the Ethereum specification.
@@ -24,7 +24,7 @@ index d9ac94f7315d8020597338aba9e4b2647a844b60..1f7ccf150797ef3057c0ff31696aac73
  from .block_access_lists import (
      BlockAccessListBuilder,
      build_block_access_list,
-@@ -48,18 +48,19 @@ from .requests import (
+@@ -48,19 +48,21 @@ from .requests import (
      BUILDER_EXIT_REQUEST_TYPE,
      BUILDER_PQ_REGISTRATION_REQUEST_TYPE,
      CONSOLIDATION_REQUEST_TYPE,
@@ -43,9 +43,11 @@ index d9ac94f7315d8020597338aba9e4b2647a844b60..1f7ccf150797ef3057c0ff31696aac73
      get_account,
 +    get_account_optional,
      get_code,
++    get_storage,
      incorporate_tx_into_block,
      increment_nonce,
-@@ -145,8 +146,7 @@ MAX_RLP_BLOCK_SIZE = MAX_BLOCK_SIZE - SAFETY_MARGIN
+     set_account_balance,
+@@ -145,8 +147,7 @@ MAX_RLP_BLOCK_SIZE = MAX_BLOCK_SIZE - SAFETY_MARGIN
  
  
  @final
@@ -55,96 +57,15 @@ index d9ac94f7315d8020597338aba9e4b2647a844b60..1f7ccf150797ef3057c0ff31696aac73
  class ChainContext:
      """
      Chain context needed for block execution.
-@@ -161,6 +161,8 @@ class ChainContext:
-     parent_header: Header | PreviousHeader
-     """Parent header used for header validation and system contracts."""
- 
-+    registry_fixture: registry_deposit.RegistryDepositFixture | None = None
-+
- 
- @final
- @dataclass
-@@ -172,6 +174,7 @@ class BlockChain:
-     blocks: List[Block]
-     state: State
-     chain_id: U64
-+    registry_fixture: registry_deposit.RegistryDepositFixture | None = None
- 
- 
- def apply_fork(old: BlockChain) -> BlockChain:
-@@ -264,6 +267,8 @@ def state_transition(chain: BlockChain, block: Block) -> None:
-         chain_id=chain.chain_id,
-         block_hashes=get_last_256_block_hashes(chain),
-         parent_header=chain.blocks[-1].header,
-+        # The no-op fork transition can retain the previous chain object.
-+        registry_fixture=getattr(chain, "registry_fixture", None),
-     )
- 
-     block_diff = execute_block(block, chain.state, chain_context)
-@@ -332,6 +337,7 @@ def execute_block(
-         block_env=block_env,
-         transactions=block.transactions,
-         withdrawals=block.withdrawals,
-+        registry_fixture=chain_context.registry_fixture,
-     )
-     block_diff = extract_block_diff(block_state)
-     block_state_root = pre_state.compute_state_root(block_diff)
-@@ -813,6 +819,7 @@ def apply_body(
-     block_env: vm.BlockEnvironment,
-     transactions: Tuple[LegacyTransaction | Bytes, ...],
-     withdrawals: Tuple[Withdrawal, ...],
-+    registry_fixture: registry_deposit.RegistryDepositFixture | None = None,
- ) -> vm.BlockOutput:
-     """
-     Executes a block.
-@@ -832,6 +839,8 @@ def apply_body(
-         Transactions included in the block.
-     withdrawals :
-         Withdrawals to be processed in the current block.
-+    registry_fixture :
-+        Optional private coverage and cutoff parameters.
- 
-     Returns
-     -------
-@@ -840,6 +849,11 @@ def apply_body(
+@@ -840,6 +841,7 @@ def apply_body(
  
      """
      block_output = vm.BlockOutput()
-+    if registry_fixture is not None:
-+        if block_env.number < registry_fixture.coverage_start:
-+            raise InvalidBlock("Bogota precedes fixture coverage start")
-+        verify_registry_deployments(block_env)
-+        require_deposit_absent(block_env)
++    prepare_registry_block(block_env)
  
      process_unchecked_system_transaction(
          block_env=block_env,
-@@ -866,8 +880,12 @@ def apply_body(
-     process_general_purpose_requests(
-         block_env=block_env,
-         block_output=block_output,
-+        registry_fixture=registry_fixture,
-     )
- 
-+    if registry_fixture is not None:
-+        require_deposit_absent(block_env)
-+
-     block_output.block_access_list = build_block_access_list(
-         block_env.block_access_list_builder, block_env.state
-     )
-@@ -884,6 +902,7 @@ def apply_body(
- def process_general_purpose_requests(
-     block_env: vm.BlockEnvironment,
-     block_output: vm.BlockOutput,
-+    registry_fixture: registry_deposit.RegistryDepositFixture | None = None,
- ) -> None:
-     """
-     Process all the requests in the block.
-@@ -894,13 +913,17 @@ def process_general_purpose_requests(
-         The execution environment for the Block.
-     block_output :
-         The block output for the current block.
-+    registry_fixture :
-+        Active private coverage and cutoff parameters.
+@@ -897,10 +899,12 @@ def process_general_purpose_requests(
  
      """
      # Requests are to be in ascending order of request type
@@ -160,21 +81,17 @@ index d9ac94f7315d8020597338aba9e4b2647a844b60..1f7ccf150797ef3057c0ff31696aac73
  
      system_withdrawal_tx_output = process_checked_system_transaction(
          block_env=block_env,
-@@ -925,6 +948,13 @@ def process_general_purpose_requests(
+@@ -925,6 +929,9 @@ def process_general_purpose_requests(
              + system_consolidation_tx_output.return_data
          )
  
-+    validator_registrations = b""
-+    if registry_fixture is not None:
-+        if block_env.number == registry_fixture.coverage_start:
-+            set_registry_authority(block_env, SYSTEM_ADDRESS, True)
-+        validator_registrations = dequeue_validator_registrations(block_env)
-+        cover_validator_registrations(block_env, validator_registrations)
++    validator_registrations = dequeue_validator_registrations(block_env)
++    cover_validator_registrations(block_env, validator_registrations)
 +
      system_builder_deposit_tx_output = process_checked_system_transaction(
          block_env=block_env,
          target_address=BUILDER_DEPOSIT_CONTRACT_ADDRESS,
-@@ -949,18 +979,12 @@ def process_general_purpose_requests(
+@@ -949,18 +956,9 @@ def process_general_purpose_requests(
              + system_builder_exit_tx_output.return_data
          )
  
@@ -185,9 +102,7 @@ index d9ac94f7315d8020597338aba9e4b2647a844b60..1f7ccf150797ef3057c0ff31696aac73
 -            data=b"",
 -        )
 -    )
-+    if registry_fixture is None:
-+        validator_registrations = dequeue_validator_registrations(block_env)
- 
+-
 -    if len(system_validator_pq_registration_tx_output.return_data) > 0:
 +    if validator_registrations:
          requests_from_execution.append(
@@ -197,22 +112,43 @@ index d9ac94f7315d8020597338aba9e4b2647a844b60..1f7ccf150797ef3057c0ff31696aac73
          )
  
      system_builder_pq_registration_tx_output = (
-@@ -971,6 +995,11 @@ def process_general_purpose_requests(
+@@ -971,12 +969,147 @@ def process_general_purpose_requests(
          )
      )
  
-+    if registry_fixture is not None:
-+        cover_builder_registrations(
-+            block_env, system_builder_pq_registration_tx_output.return_data
-+        )
++    cover_builder_registrations(
++        block_env, system_builder_pq_registration_tx_output.return_data
++    )
 +
      if len(system_builder_pq_registration_tx_output.return_data) > 0:
          requests_from_execution.append(
              BUILDER_PQ_REGISTRATION_REQUEST_TYPE
-@@ -978,6 +1007,130 @@ def process_general_purpose_requests(
+             + system_builder_pq_registration_tx_output.return_data
          )
  
- 
++    require_deposit_absent(block_env)
++
++
++def prepare_registry_block(block_env: vm.BlockEnvironment) -> None:
++    """
++    Check the registry deployment and SYSTEM grant in parent state.
++    """
++    verify_registry_deployments(block_env)
++    require_deposit_absent(block_env)
++    grant_slot = keccak256(
++        SYSTEM_ADDRESS.rjust(32, b"\x00") + (1).to_bytes(32, "big")
++    )
++    if (
++        get_storage(
++            TransactionState(parent=block_env.state),
++            registry_deposit.REGISTRY_ADDRESS,
++            grant_slot,
++        )
++        != 1
++    ):
++        raise InvalidBlock("Missing pre-Bogota registry SYSTEM grant")
++
++
 +def dequeue_validator_registrations(block_env: vm.BlockEnvironment) -> Bytes:
 +    """
 +    Dequeue validator registrations through the existing checked system call.
@@ -254,21 +190,6 @@ index d9ac94f7315d8020597338aba9e4b2647a844b60..1f7ccf150797ef3057c0ff31696aac73
 +    result = process_checked_system_transaction(block_env, address, data)
 +    if result.return_data:
 +        raise InvalidBlock("Unexpected system call return data")
-+
-+
-+def set_registry_authority(
-+    block_env: vm.BlockEnvironment, writer: Address, enabled: bool
-+) -> None:
-+    """
-+    Set an explicit registry writer grant through the registry ABI.
-+    """
-+    checked_empty_call(
-+        block_env,
-+        registry_deposit.REGISTRY_ADDRESS,
-+        registry_deposit.SET_AUTHORITY
-+        + writer.rjust(32, b"\x00")
-+        + int(enabled).to_bytes(32, "big"),
-+    )
 +
 +
 +def cover_validator_registrations(
@@ -336,27 +257,18 @@ index d9ac94f7315d8020597338aba9e4b2647a844b60..1f7ccf150797ef3057c0ff31696aac73
 +        registry_deposit.SET_VALUE + application_key + occupied,
 +    )
 +
-+
+ 
  def update_sender_state(
      block_env: vm.BlockEnvironment,
-     tx_env: vm.TransactionEnvironment,
 diff --git a/src/ethereum/forks/bogota/registry_deposit.py b/src/ethereum/forks/bogota/registry_deposit.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..bd94d94b1658cb7b6519c44d169c144224628cec
+index 0000000000000000000000000000000000000000..1edb0761314740b09fe0eb1a4828decbb42aa267
 --- /dev/null
 +++ b/src/ethereum/forks/bogota/registry_deposit.py
-@@ -0,0 +1,66 @@
+@@ -0,0 +1,36 @@
 +"""
-+Configure registry coverage and credential funding for private fork fixtures.
++Define the deployment bindings and registration framing for registry coverage.
 +"""
-+
-+from dataclasses import dataclass
-+from typing import final
-+
-+from ethereum_types.bytes import Bytes
-+from ethereum_types.numeric import Uint
-+
-+from ethereum.crypto.hash import Hash32
 +
 +from .utils.hexadecimal import hex_to_address
 +
@@ -381,9 +293,8 @@ index 0000000000000000000000000000000000000000..bd94d94b1658cb7b6519c44d169c1442
 +)
 +GET_VALUE = bytes.fromhex("69843940")
 +SET_VALUE = bytes.fromhex("15459db9")
-+SET_AUTHORITY = bytes.fromhex("b5f0d35c")
 +VALIDATOR_OCCUPANCY_DOMAIN = b"PQ validator key occupancy"
-+# Offline split-fork fixture constant, pending protocol selection.
++# Offline fixture constant, pending protocol selection.
 +BUILDER_OCCUPANCY_DOMAIN = b"PQ builder key occupancy"
 +BUILDER_RECORD_SIZE = 108
 +BUILDER_PQ_DATA_OFFSET = 68
@@ -391,27 +302,6 @@ index 0000000000000000000000000000000000000000..bd94d94b1658cb7b6519c44d169c1442
 +VALIDATOR_RECORD_SIZE = 150
 +VALIDATOR_PQ_DATA_OFFSET = 68
 +MAX_VALIDATOR_REGISTRATIONS = 1024
-+
-+
-+@final
-+@dataclass(frozen=True)
-+class RegistryDepositFixture:
-+    """
-+    Pin a private dequeue coverage window and the cutoff parent.
-+    """
-+
-+    coverage_start: Uint
-+    cutoff: Uint
-+    activation_parent_hash: Hash32
-+    deposit_runtime: Bytes = b""
-+    builder_funding: bool = False
-+
-+    def __post_init__(self) -> None:
-+        """
-+        Require a bounded fixture with a nonempty coverage window.
-+        """
-+        if not Uint(0) < self.coverage_start < self.cutoff:
-+            raise ValueError("Invalid registry coverage window")
 diff --git a/src/ethereum/forks/bogota/requests.py b/src/ethereum/forks/bogota/requests.py
 index f5f15e9a7520b296035d23cb870e791037c69de1..81deaa8ea67b5e213c792706bd7162d5359dcdd8 100644
 --- a/src/ethereum/forks/bogota/requests.py
@@ -482,19 +372,8 @@ index f5f15e9a7520b296035d23cb870e791037c69de1..81deaa8ea67b5e213c792706bd7162d5
  
  
  def compute_requests_hash(requests: List[Bytes]) -> Bytes:
-diff --git a/src/ethereum/forks/izar/__init__.py b/src/ethereum/forks/izar/__init__.py
-index 6a1b052915f1e7cca5b92c67ad39780749bd0de2..14bbfa84c34d5cec3f153254a3e51a1db1bab4bd 100644
---- a/src/ethereum/forks/izar/__init__.py
-+++ b/src/ethereum/forks/izar/__init__.py
-@@ -1,5 +1,5 @@
- """
--Unscheduled Izar fork scaffold after Bogota.
-+Private deposit cutover fork after Bogota.
- """
- 
- from ethereum.fork_criteria import ForkCriteria, Unscheduled
 diff --git a/src/ethereum/forks/izar/fork.py b/src/ethereum/forks/izar/fork.py
-index f4ce9851e32c47a4514c2d7467ed9c7ae1542dfc..3b1effab6719fec1aee0a36e94a7f98539b7c9a0 100644
+index f4ce9851e32c47a4514c2d7467ed9c7ae1542dfc..7ed759c8c2296fd498841ce3305b5f64b11a68a5 100644
 --- a/src/ethereum/forks/izar/fork.py
 +++ b/src/ethereum/forks/izar/fork.py
 @@ -12,11 +12,11 @@ Entry point for the Ethereum specification.
@@ -511,12 +390,7 @@ index f4ce9851e32c47a4514c2d7467ed9c7ae1542dfc..3b1effab6719fec1aee0a36e94a7f985
  from ethereum_types.numeric import U64, U256, Uint, ulen
  
  from ethereum.crypto.hash import Hash32, keccak256
-@@ -27,11 +27,12 @@ from ethereum.exceptions import (
-     InvalidSenderError,
- )
- from ethereum.forks.bogota.blocks import Header as PreviousHeader
-+from ethereum.forks.bogota.registry_deposit import RegistryDepositFixture
- from ethereum.merkle_patricia_trie import root, trie_set
+@@ -31,7 +31,7 @@ from ethereum.merkle_patricia_trie import root, trie_set
  from ethereum.state import EMPTY_CODE_HASH, Address, BlockDiff
  from ethereum.state_mpt import State, apply_changes_to_state
  
@@ -525,7 +399,7 @@ index f4ce9851e32c47a4514c2d7467ed9c7ae1542dfc..3b1effab6719fec1aee0a36e94a7f985
  from .block_access_lists import (
      BlockAccessListBuilder,
      build_block_access_list,
-@@ -46,13 +47,10 @@ from .frame_processing import process_frame_transaction
+@@ -46,13 +46,10 @@ from .frame_processing import process_frame_transaction
  from .requests import (
      BUILDER_DEPOSIT_REQUEST_TYPE,
      BUILDER_EXIT_REQUEST_TYPE,
@@ -540,7 +414,7 @@ index f4ce9851e32c47a4514c2d7467ed9c7ae1542dfc..3b1effab6719fec1aee0a36e94a7f985
  )
  from .state_tracker import (
      BlockState,
-@@ -60,10 +58,13 @@ from .state_tracker import (
+@@ -60,10 +57,13 @@ from .state_tracker import (
      create_ether,
      extract_block_diff,
      get_account,
@@ -554,7 +428,7 @@ index f4ce9851e32c47a4514c2d7467ed9c7ae1542dfc..3b1effab6719fec1aee0a36e94a7f985
  )
  from .transactions import (
      BlobTransaction,
-@@ -145,8 +146,7 @@ MAX_RLP_BLOCK_SIZE = MAX_BLOCK_SIZE - SAFETY_MARGIN
+@@ -145,8 +145,7 @@ MAX_RLP_BLOCK_SIZE = MAX_BLOCK_SIZE - SAFETY_MARGIN
  
  
  @final
@@ -564,91 +438,63 @@ index f4ce9851e32c47a4514c2d7467ed9c7ae1542dfc..3b1effab6719fec1aee0a36e94a7f985
  class ChainContext:
      """
      Chain context needed for block execution.
-@@ -161,6 +161,8 @@ class ChainContext:
-     parent_header: Header | PreviousHeader
-     """Parent header used for header validation and system contracts."""
- 
-+    registry_fixture: RegistryDepositFixture | None = None
-+
- 
- @final
- @dataclass
-@@ -172,6 +174,7 @@ class BlockChain:
-     blocks: List[Block]
-     state: State
-     chain_id: U64
-+    registry_fixture: RegistryDepositFixture | None = None
- 
- 
- def apply_fork(old: BlockChain) -> BlockChain:
-@@ -264,6 +267,8 @@ def state_transition(chain: BlockChain, block: Block) -> None:
-         chain_id=chain.chain_id,
-         block_hashes=get_last_256_block_hashes(chain),
-         parent_header=chain.blocks[-1].header,
-+        # The no-op fork transition can retain the previous chain object.
-+        registry_fixture=getattr(chain, "registry_fixture", None),
-     )
- 
-     block_diff = execute_block(block, chain.state, chain_context)
-@@ -332,6 +337,7 @@ def execute_block(
+@@ -332,6 +331,7 @@ def execute_block(
          block_env=block_env,
          transactions=block.transactions,
          withdrawals=block.withdrawals,
-+        registry_fixture=chain_context.registry_fixture,
++        parent_header=parent_header,
      )
      block_diff = extract_block_diff(block_state)
      block_state_root = pre_state.compute_state_root(block_diff)
-@@ -813,6 +819,7 @@ def apply_body(
+@@ -813,6 +813,7 @@ def apply_body(
      block_env: vm.BlockEnvironment,
      transactions: Tuple[LegacyTransaction | Bytes, ...],
      withdrawals: Tuple[Withdrawal, ...],
-+    registry_fixture: RegistryDepositFixture | None = None,
++    parent_header: Header | PreviousHeader,
  ) -> vm.BlockOutput:
      """
      Executes a block.
-@@ -832,6 +839,8 @@ def apply_body(
+@@ -832,6 +833,8 @@ def apply_body(
          Transactions included in the block.
      withdrawals :
          Withdrawals to be processed in the current block.
-+    registry_fixture :
-+        Optional private coverage and cutoff parameters.
++    parent_header :
++        Parent header in its originating fork type.
  
      Returns
      -------
-@@ -840,6 +849,11 @@ def apply_body(
+@@ -840,6 +843,9 @@ def apply_body(
  
      """
      block_output = vm.BlockOutput()
-+    if registry_fixture is None or block_env.number < registry_fixture.cutoff:
-+        raise InvalidBlock("Missing Izar fixture activation")
-+    if block_env.number == registry_fixture.cutoff:
-+        install_deposit_fixture(block_env, registry_fixture)
-+    verify_registry_deployments(block_env, registry_fixture.builder_funding)
++    # The dispatcher decodes each parent under its originating fork.
++    activating = isinstance(parent_header, PreviousHeader)
++    prepare_registry_block(block_env, activating)
  
      process_unchecked_system_transaction(
          block_env=block_env,
-@@ -866,6 +880,7 @@ def apply_body(
+@@ -866,6 +872,7 @@ def apply_body(
      process_general_purpose_requests(
          block_env=block_env,
          block_output=block_output,
-+        registry_fixture=registry_fixture,
++        activating=activating,
      )
  
      block_output.block_access_list = build_block_access_list(
-@@ -884,6 +899,7 @@ def apply_body(
+@@ -884,6 +891,7 @@ def apply_body(
  def process_general_purpose_requests(
      block_env: vm.BlockEnvironment,
      block_output: vm.BlockOutput,
-+    registry_fixture: RegistryDepositFixture | None = None,
++    activating: bool,
  ) -> None:
      """
      Process all the requests in the block.
-@@ -894,14 +910,12 @@ def process_general_purpose_requests(
+@@ -894,14 +902,12 @@ def process_general_purpose_requests(
          The execution environment for the Block.
      block_output :
          The block output for the current block.
-+    registry_fixture :
-+        Active private coverage and cutoff parameters.
++    activating :
++        Whether this block is the first Izar block.
  
      """
      # Requests are to be in ascending order of request type
@@ -660,7 +506,7 @@ index f4ce9851e32c47a4514c2d7467ed9c7ae1542dfc..3b1effab6719fec1aee0a36e94a7f985
      system_withdrawal_tx_output = process_checked_system_transaction(
          block_env=block_env,
          target_address=WITHDRAWAL_REQUEST_PREDEPLOY_ADDRESS,
-@@ -949,33 +963,129 @@ def process_general_purpose_requests(
+@@ -949,33 +955,123 @@ def process_general_purpose_requests(
              + system_builder_exit_tx_output.return_data
          )
  
@@ -669,66 +515,65 @@ index f4ce9851e32c47a4514c2d7467ed9c7ae1542dfc..3b1effab6719fec1aee0a36e94a7f985
 -            block_env=block_env,
 -            target_address=VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS,
 -            data=b"",
-+    assert registry_fixture is not None
-+    requests_from_execution.extend(
-+        extract_funding_requests(
-+            block_output, builder_funding=registry_fixture.builder_funding
++    requests_from_execution.extend(extract_funding_requests(block_output))
++    if activating:
++        set_registry_authority(block_env, SYSTEM_ADDRESS, False)
++        set_registry_authority(
++            block_env, registry_deposit.DEPOSIT_ADDRESS, True
          )
-     )
+-    )
 -
 -    if len(system_validator_pq_registration_tx_output.return_data) > 0:
 -        requests_from_execution.append(
 -            VALIDATOR_PQ_REGISTRATION_REQUEST_TYPE
 -            + system_validator_pq_registration_tx_output.return_data
-+    if block_env.number == registry_fixture.cutoff:
-+        set_registry_authority(block_env, SYSTEM_ADDRESS, False)
-+        set_registry_authority(
-+            block_env, registry_deposit.DEPOSIT_ADDRESS, True
-         )
--
--    system_builder_pq_registration_tx_output = (
--        process_checked_system_transaction(
--            block_env=block_env,
--            target_address=BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS,
--            data=b"",
 +        checked_empty_call(
 +            block_env, registry_deposit.DEPOSIT_ADDRESS, b"\x08"
          )
 +    else:
 +        checked_empty_call(block_env, registry_deposit.DEPOSIT_ADDRESS, b"")
+ 
+-    system_builder_pq_registration_tx_output = (
+-        process_checked_system_transaction(
+-            block_env=block_env,
+-            target_address=BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS,
+-            data=b"",
+-        )
 +
-+
-+def install_deposit_fixture(
-+    block_env: vm.BlockEnvironment, fixture: RegistryDepositFixture
++def prepare_registry_block(
++    block_env: vm.BlockEnvironment, activating: bool
 +) -> None:
 +    """
-+    Install the inhibited constructor state for the pinned private parent.
++    Install and check the fork-bound registry deployments.
++    """
++    if activating:
++        install_inhibited_deposit(block_env)
++    verify_registry_deployments(block_env)
++
++
++def install_inhibited_deposit(block_env: vm.BlockEnvironment) -> None:
++    """
++    Install the inhibited constructor-equivalent deposit state.
 +
 +    Model a fork allocation at the fixture address. Keep it in the block
 +    overlay so a failed activation cannot commit code, storage or grants.
 +    """
-+    if block_env.block_hashes[-1] != fixture.activation_parent_hash:
-+        raise InvalidBlock("Unexpected fixture activation parent")
 +    state = TransactionState(parent=block_env.state)
 +    address = registry_deposit.DEPOSIT_ADDRESS
 +    if get_account_optional(state, address) is not None:
 +        raise InvalidBlock("Deposit fixture address already occupied")
 +    increment_nonce(state, address)
-+    set_code(state, address, fixture.deposit_runtime)
++    set_code(state, address, registry_deposit.DEPOSIT_RUNTIME)
 +    set_storage(state, address, Bytes32(bytes(32)), U256(U256.MAX_VALUE))
 +    incorporate_tx_into_block(state, block_env.block_access_list_builder)
 +
 +
-+def verify_registry_deployments(
-+    block_env: vm.BlockEnvironment, builder_funding: bool
-+) -> None:
++def verify_registry_deployments(block_env: vm.BlockEnvironment) -> None:
 +    """
 +    Require the reviewed fixture code before executing the block.
 +    """
 +    state = TransactionState(parent=block_env.state)
 +    for address, expected_hash in registry_deposit.RUNTIME_HASHES:
-+        if builder_funding and address == registry_deposit.DEPOSIT_ADDRESS:
-+            expected_hash = registry_deposit.BUILDER_DEPOSIT_RUNTIME_HASH
 +        code = get_code(state, get_account(state, address).code_hash)
 +        if sha256(code).digest() != expected_hash:
 +            raise InvalidBlock("Unexpected registry fixture deployment")
@@ -764,9 +609,7 @@ index f4ce9851e32c47a4514c2d7467ed9c7ae1542dfc..3b1effab6719fec1aee0a36e94a7f985
 -            BUILDER_PQ_REGISTRATION_REQUEST_TYPE
 -            + system_builder_pq_registration_tx_output.return_data
 +
-+def extract_funding_requests(
-+    block_output: vm.BlockOutput, *, builder_funding: bool = False
-+) -> list[Bytes]:
++def extract_funding_requests(block_output: vm.BlockOutput) -> list[Bytes]:
 +    """
 +    Collect distinct deposit and top-up batches from anonymous funding logs.
 +    """
@@ -781,9 +624,7 @@ index f4ce9851e32c47a4514c2d7467ed9c7ae1542dfc..3b1effab6719fec1aee0a36e94a7f985
 +        elif len(log.data) == 49 and log.data[0] == 1:
 +            top_ups.append(log.data[1:])
 +        elif (
-+            builder_funding
-+            and len(log.data)
-+            == 1 + registry_deposit.BUILDER_DEPOSIT_RECORD_SIZE
++            len(log.data) == 1 + registry_deposit.BUILDER_DEPOSIT_RECORD_SIZE
 +            and log.data[0] == registry_deposit.BUILDER_DEPOSIT_LOG_TAG
 +        ):
 +            builder_deposits.append(log.data[1:])
@@ -812,10 +653,10 @@ index f4ce9851e32c47a4514c2d7467ed9c7ae1542dfc..3b1effab6719fec1aee0a36e94a7f985
  def update_sender_state(
 diff --git a/src/ethereum/forks/izar/registry_deposit.py b/src/ethereum/forks/izar/registry_deposit.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..491aae33a937c50d09c1f87aa6ad08ec196ba3c2
+index 0000000000000000000000000000000000000000..116d08098a4e8e9727971d13df27194319e3d49c
 --- /dev/null
 +++ b/src/ethereum/forks/izar/registry_deposit.py
-@@ -0,0 +1,45 @@
+@@ -0,0 +1,111 @@
 +"""
 +Configure registry coverage and credential funding for private fork fixtures.
 +"""
@@ -826,7 +667,7 @@ index 0000000000000000000000000000000000000000..491aae33a937c50d09c1f87aa6ad08ec
 +DEPOSIT_ADDRESS = hex_to_address("0x0000000000000000000000000000000000008394")
 +VERIFIER_ADDRESS = hex_to_address("0x0435cdb9d078c10dd7bf49838f916c1a260c8483")
 +
-+# SHA-256 of the decoded runtime artifacts at 08b6bd57e179.
++# Decoded runtime hashes: registry/verifier at 08b6bd57, deposit at 2911559a.
 +RUNTIME_HASHES = (
 +    (
 +        REGISTRY_ADDRESS,
@@ -837,7 +678,7 @@ index 0000000000000000000000000000000000000000..491aae33a937c50d09c1f87aa6ad08ec
 +    (
 +        DEPOSIT_ADDRESS,
 +        bytes.fromhex(
-+            "0d1373dbc88948400b3c08e219891e52ade88b3e5967a5e8c675e4741bffd182"
++            "3a36056bf223e70b3c974a54095f1c80e86ade8e48c71c210be1872ac7ac04bf"
 +        ),
 +    ),
 +    (
@@ -853,9 +694,75 @@ index 0000000000000000000000000000000000000000..491aae33a937c50d09c1f87aa6ad08ec
 +TOP_UP_REQUEST_TYPE = b"\x0a"
 +
 +
-+# Offline runtime builder candidate 2911559a0221adbed1fe37c721d7aeed4e3466bf.
-+BUILDER_DEPOSIT_RUNTIME_HASH = bytes.fromhex(
-+    "3a36056bf223e70b3c974a54095f1c80e86ade8e48c71c210be1872ac7ac04bf"
++# Offline builder runtime candidate 2911559a0221adbed1fe37c721d7aeed4e3466bf.
++DEPOSIT_RUNTIME = bytes.fromhex(
++    "361561093d575f3560f81c805f146053578060011461045c578060031461083a57806004"
++    "146108c657806005146108e5578060061461056357806007146061578060091461022e57"
++    "60081461090d57610968565b50366109591861096857606b565b5036608118610968575b"
++    "5f546109685760793560c01c66ff00ff00ff00ff8160081c8116911660081b1765ffff00"
++    "00ffff8160101c8116911660101b1763ffffffff8160201c8116911660201b1780159063"
++    "3b9aca000234181761096857600154610a80526020610a80511015610968577fc3f14552"
++    "8da5dd961ede3ae73ffc5839737c5530b916932917b5b7df618aae255f52602860016020"
++    "3760485f20610a40527f6984394000000000000000000000000000000000000000000000"
++    "0000000000005f52610a40516004526020610ae060245f6183955afa153d602018176109"
++    "68573660811461078057610ae051610968577fb0f0d2ab54a16122bdbe047d9f993ba768"
++    "f46682d9dfc36ff8d89c05d7f6894f5f52466020523060601b6040526078600160543760"
++    "cc5f20610a60527fde8f50a1000000000000000000000000000000000000000000000000"
++    "000000005f52606060045260c060245261012060445260286064525f60a4526028600160"
++    "8437602860c452610a605160e4525f610104526108d8610124525f610a04526108d86081"
++    "6101443760205f610a245f730435cdb9d078c10dd7bf49838f916c1a260c84835afa153d"
++    "602018175f5160011817610968576107d8565b503661091d18610968575f546109685760"
++    "3d3560c01c66ff00ff00ff00ff8160081c8116911660081b1765ffff0000ffff8160101c"
++    "8116911660101b1763ffffffff8160201c8116911660201b17801590633b9aca00023418"
++    "1761096857600354610a80526004610a805110156109685760293560601c15610968577f"
++    "0977c459a4dd61a1b28031e66b4e0801d3024041173e0fb20d2d8f05b616f1985f526028"
++    "600160203760485f20610a40527f69843940000000000000000000000000000000000000"
++    "000000000000000000005f52610a40516004526020610ae060245f6183955afa153d6020"
++    "181761096857610ae051610968577fe4b335fdd51eb933d93ea99191de8178000ef9fd50"
++    "e7eef8671c443bbe1d553d5f52466020523060601b604052603c600160543760905f2061"
++    "0a60527fde8f50a100000000000000000000000000000000000000000000000000000000"
++    "5f52606060045260c060245261012060445260286064525f60a452602860016084376028"
++    "60c452610a605160e4525f610104526108d8610124525f610a04526108d8604561014437"
++    "60205f610a245f730435cdb9d078c10dd7bf49838f916c1a260c84835afa153d60201817"
++    "5f51600118176109685760016024527f15459db900000000000000000000000000000000"
++    "0000000000000000000000005f52610a40516004526183953b15610968575f5f60445f5f"
++    "6183955af1153d1761096857610a805160010160035560455f5f3760025f5360455fa000"
++    "5b5036603118610968575f546109685760293560c01c66ff00ff00ff00ff8160081c8116"
++    "911660081b1765ffff0000ffff8160101c8116911660101b1763ffffffff8160201c8116"
++    "911660201b17801590633b9aca000234181761096857600254610a80526020610a805110"
++    "15610968577fc3f145528da5dd961ede3ae73ffc5839737c5530b916932917b5b7df618a"
++    "ae255f526028600160203760485f20610a40527f69843940000000000000000000000000"
++    "000000000000000000000000000000005f52610a40516004526020610ae060245f618395"
++    "5afa153d6020181761096857610ae05160011861096857610a805160010160025560315f"
++    "5f3760015f5360315fa0005b503661095118610968575f546109685734610968577fc3f1"
++    "45528da5dd961ede3ae73ffc5839737c5530b916932917b5b7df618aae255f5260286001"
++    "60203760485f20610a40527f698439400000000000000000000000000000000000000000"
++    "00000000000000005f52610a40516004526020610ae060245f6183955afa153d60201817"
++    "61096857610ae051610968577fb0f0d2ab54a16122bdbe047d9f993ba768f46682d9dfc3"
++    "6ff8d89c05d7f6894f5f52466020523060601b6040526078600160543760cc5f20610a60"
++    "52610a60516001901115610968577fde8f50a10000000000000000000000000000000000"
++    "00000000000000000000005f52606060045260c060245261012060445260286064525f60"
++    "a45260286001608437602860c452610a605160e4525f610104526108d8610124525f610a"
++    "04526108d860796101443760205f610a245f730435cdb9d078c10dd7bf49838f916c1a26"
++    "0c84835afa153d602018175f516001181761096857610a60516024527f15459db9000000"
++    "000000000000000000000000000000000000000000000000005f52610a40516004526183"
++    "953b15610968575f5f60445f5f6183955af1153d176109685760205f5260786020525f60"
++    "a052607860016040377fc3f145528da5dd961ede3ae73ffc5839737c5530b916932917b5"
++    "b7df618aae25610a40517f032716d21571829d8b1937d1f33bd287791f6fb77792220865"
++    "d9ea6e5fb7847560c05fa3005b7fb0f0d2ab54a16122bdbe047d9f993ba768f46682d9df"
++    "c36ff8d89c05d7f6894f5f52466020523060601b6040526078600160543760cc5f20610a"
++    "6052610a6051600190111561096857610a6051610ae05118610968575b60016024527f15"
++    "459db9000000000000000000000000000000000000000000000000000000005f52610a40"
++    "516004526183953b15610968575f5f60445f5f6183955af1153d1761096857610a805160"
++    "010160015560815f5f375f5f5360815fa0005b50366029186109685734610968577fc3f1"
++    "45528da5dd961ede3ae73ffc5839737c5530b916932917b5b7df618aae255f5260286001"
++    "60203760485f20610a40527f698439400000000000000000000000000000000000000000"
++    "00000000000000005f52610a40516004526020610ae060245f6183955afa153d60201817"
++    "61096857610ae0511515610906565b50366001186109685734610968575f546109045760"
++    "0154602003610906565b50366001186109685734610968575f5461090457600254602003"
++    "610906565b5f5b5f5260205ff35b3660011861096857343373ffffffffffffffffffffff"
++    "fffffffffffffffffe1817610968575f5415610968575f5f555b343373ffffffffffffff"
++    "fffffffffffffffffffffffffe1817610968575f6001555f6002555f600355005b5f5ffd"
 +)
 +BUILDER_DEPOSIT_LOG_TAG = 2
 +BUILDER_DEPOSIT_RECORD_SIZE = 68

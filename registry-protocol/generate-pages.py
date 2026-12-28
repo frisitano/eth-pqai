@@ -97,8 +97,8 @@ for component in ("execution-specs", "consensus-specs"):
     (out / name).write_bytes(patch)
     display = ((book / "src/el-protocol-view.diff").read_text()
                if component == "execution-specs" else patch.decode())
-    note = ("The reading diff focuses on fork logic. The download is the full applyable patch, "
-            "including scaffolding and tests."
+    note = ("The reading diff shows native Bogota and Izar fork logic. The full checkout patch "
+            "also carries Izar scaffolding, t8n/EEST tooling and tests."
             if component == "execution-specs" else "The patch covers the full-parent cutoff source.")
     write(f"{component}-patches.md", f"{note}\n\n[Download patch](generated/{name})\n\n"
           + fenced(display, "diff"))

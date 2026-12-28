@@ -28,3 +28,8 @@
 	url = https://github.com/frisitano/consensus-specs.git
 	branch = eth-pqai/main
 	shallow = true
+[submodule "execution-specs"]
+	path = components/execution-specs
+	url = https://github.com/frisitano/execution-specs.git
+	branch = eth-pqai/main
+	shallow = true

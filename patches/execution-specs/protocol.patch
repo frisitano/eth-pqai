@@ -1,5 +1,222 @@
+diff --git a/packages/testing/src/execution_testing/client_clis/transition_tool.py b/packages/testing/src/execution_testing/client_clis/transition_tool.py
+index e9ee0c8228f5b7871259f4ac1bca57bee5998516..3f51ed91c73d246abb6cf5e5f6ecb557a390f9be 100644
+--- a/packages/testing/src/execution_testing/client_clis/transition_tool.py
++++ b/packages/testing/src/execution_testing/client_clis/transition_tool.py
+@@ -346,6 +346,7 @@ class TransitionTool(EthereumCLI):
+         # The test corrupts the built block, so a backend that imports
+         # what it builds (``ClientBackend``) must leave this block out.
+         expect_invalid: bool = False
++        parent_fork: Fork | None = None
+ 
+         @property
+         def fork_name(self) -> str:
+diff --git a/packages/testing/src/execution_testing/evm_tools/t8n/__init__.py b/packages/testing/src/execution_testing/evm_tools/t8n/__init__.py
+index 927c54edca19bd9a3925e43ee90764866baae4a7..ad3e557e6ba58a15e66b5a777e9ca76b5442c94f 100644
+--- a/packages/testing/src/execution_testing/evm_tools/t8n/__init__.py
++++ b/packages/testing/src/execution_testing/evm_tools/t8n/__init__.py
+@@ -238,6 +238,18 @@ class T8N(Load):
+         self.alloc = input_alloc.structural_copy()
+         self.alloc.migrate_state_commitment(t8n_data.fork.state_commitment())
+         self.env = t8n_data.env
++        self.native_registry = fork_module.short_name in ("bogota", "izar")
++        self.izar = fork_module.short_name == "izar"
++        if t8n_data.parent_fork is not None:
++            self.activating_izar = (
++                self.izar
++                and resolve_fork(
++                    t8n_data.parent_fork.transition_tool_name()
++                ).short_name
++                == "bogota"
++            )
++        else:
++            self.activating_izar = self.izar and fork_block == self.env.number
+         self.txs = list(t8n_data.txs)
+         self.included_txs = []
+         self.ommers = list(ommers)
+@@ -413,6 +425,12 @@ class T8N(Load):
+         )
+ 
+     def _run_blockchain_test(self, block_env: Any, block_output: Any) -> None:
++        if self.native_registry:
++            native = self.fork.hardfork.module("fork")
++            if self.izar:
++                native.prepare_registry_block(block_env, self.activating_izar)
++            else:
++                native.prepare_registry_block(block_env)
+         # Same order as the fork's `apply_body`: beacon roots, then history.
+         if self.fork.has_beacon_roots_address:
+             self.fork.process_unchecked_system_transaction(
+@@ -461,7 +479,11 @@ class T8N(Load):
+                 block_env, block_output, fork_withdrawals
+             )
+ 
+-        if self.fork.has_compute_requests_hash:
++        if self.izar:
++            self.fork.process_general_purpose_requests(
++                block_env, block_output, activating=self.activating_izar
++            )
++        elif self.fork.has_compute_requests_hash:
+             self.fork.process_general_purpose_requests(block_env, block_output)
+ 
+         if self.fork.has_hash_block_access_list:
+@@ -544,7 +566,10 @@ class T8N(Load):
+         # `self.alloc` is a structural copy taken in `__init__`, so the
+         # diff never reaches the caller.
+         diff = self.fork.extract_block_diff(self._block_state)
+-        self.alloc.apply_diff(diff)
++        if not (
++            self.native_registry and self.result.block_exception is not None
++        ):
++            self.alloc.apply_diff(diff)
+ 
+         return TransitionToolOutput(
+             alloc=MaterializedAlloc(
+diff --git a/packages/testing/src/execution_testing/evm_tools/t8n/result.py b/packages/testing/src/execution_testing/evm_tools/t8n/result.py
+index 0a34a676954ba82158716432c2efd940de4ff382..c36eafb91b7a0e337104ad161818becd348a8e61 100644
+--- a/packages/testing/src/execution_testing/evm_tools/t8n/result.py
++++ b/packages/testing/src/execution_testing/evm_tools/t8n/result.py
+@@ -126,7 +126,11 @@ def build_result(
+     # Function-scoped: see import-cycle note in ``get_receipts_from_output``.
+     from execution_testing.client_clis.cli_types import Result as TestingResult
+ 
+-    diff = t8n.fork.extract_block_diff(t8n._block_state)
++    diff = (
++        BlockDiff()
++        if t8n.native_registry and block_exception is not None
++        else t8n.fork.extract_block_diff(t8n._block_state)
++    )
+     try:
+         state_root = t8n.alloc.compute_state_root(diff)
+     except InvalidBlock as e:
+diff --git a/packages/testing/src/execution_testing/forks/__init__.py b/packages/testing/src/execution_testing/forks/__init__.py
+index fc52a032d2722c02c640e9a55899adc05430a414..4d918621029a25d59e8abd956ca237f962b247ee 100644
+--- a/packages/testing/src/execution_testing/forks/__init__.py
++++ b/packages/testing/src/execution_testing/forks/__init__.py
+@@ -36,6 +36,7 @@ from .forks.forks import (
+     GrayGlacier,
+     Homestead,
+     Istanbul,
++    Izar,
+     London,
+     MuirGlacier,
+     Osaka,
+@@ -48,6 +49,7 @@ from .forks.forks import (
+ from .forks.transition import (
+     AmsterdamToBogotaAtTime15k,
+     BerlinToLondonAt5,
++    BogotaToIzarAtTime15k,
+     BPO1ToBPO2AtTime15k,
+     BPO2ToAmsterdamAtTime15k,
+     BPO2ToBPO3AtTime15k,
+@@ -140,6 +142,7 @@ __all__ = [
+     "RefundTypes",
+     "Amsterdam",
+     "AmsterdamToBogotaAtTime15k",
++    "BogotaToIzarAtTime15k",
+     "ArrowGlacier",
+     "Berlin",
+     "BerlinToLondonAt5",
+@@ -172,6 +175,7 @@ __all__ = [
+     "BPO2ToBPO3AtTime15k",
+     "BPO2ToAmsterdamAtTime15k",
+     "Bogota",
++    "Izar",
+     "BPO3",
+     "BPO3ToBPO4AtTime15k",
+     "BPO4",
+diff --git a/packages/testing/src/execution_testing/forks/forks/forks.py b/packages/testing/src/execution_testing/forks/forks/forks.py
+index 56e8f68aab8d3b71e8fe72b6ddb9502b5ec15c0b..d22d6f00b9f9d3ee828a7e0a9439e4428ee95714 100644
+--- a/packages/testing/src/execution_testing/forks/forks/forks.py
++++ b/packages/testing/src/execution_testing/forks/forks/forks.py
+@@ -1738,6 +1738,37 @@ class Bogota(
+ ):
+     """Bogota fork."""
+ 
++    @classmethod
++    def pre_allocation_blockchain(cls) -> Mapping:
++        """Seed the reviewed registry and its checked SYSTEM grant."""
++        system_grant_slot = int(
++            "26c4ad962b78c6b260e20df8cf96a3856d653c40d747e26b65e4c9b9a5ddaf70",
++            16,
++        )
++        return {
++            **super().pre_allocation_blockchain(),
++            Address(0x8395): {
++                "nonce": 1,
++                # Exact decoded registry runtime at 08b6bd57.
++                "code": Bytes(
++                    "3460bb575f3560e01c80636984394014602957806315459db91460465763b5f0d3"
++                    "5c1460745760bb565b503660241860bb576004355f525f60205260405f20545f52"
++                    "60205ff35b503660441860bb57335f52600160205260405f205460011860bb5760"
++                    "24356004355f525f60205260405f2055005b3660441860bb573373ffffffffffff"
++                    "fffffffffffffffffffffffffffe1860bb5760043560a01c60bb5760243560011c"
++                    "60bb576024356004355f52600160205260405f2055005b5f5ffd"
++                ),
++                "storage": {
++                    # Authority slot for SYSTEM, written by setAuthority.
++                    system_grant_slot: 1,
++                },
++            },
++        }
++
++
++class Izar(Bogota, deployed=False, ignore=True):
++    """Explicit offline Izar filler target for the native transition."""
++
+     pass
+ 
+ 
+diff --git a/packages/testing/src/execution_testing/forks/forks/transition.py b/packages/testing/src/execution_testing/forks/forks/transition.py
+index 8565ccf412409b75afe0c20adf3de6076c6ee763..f0d1f95c0770411f1336968c26576fe0a10de3d5 100644
+--- a/packages/testing/src/execution_testing/forks/forks/transition.py
++++ b/packages/testing/src/execution_testing/forks/forks/transition.py
+@@ -15,6 +15,7 @@ from .forks import (
+     Berlin,
+     Bogota,
+     Cancun,
++    Izar,
+     London,
+     Osaka,
+     Paris,
+@@ -91,6 +92,15 @@ class AmsterdamToBogotaAtTime15k(TransitionBaseClass):
+     pass
+ 
+ 
++@transition_fork(
++    to_fork=Izar, from_fork=Bogota, at_timestamp=15_000, ignore=True
++)
++class BogotaToIzarAtTime15k(TransitionBaseClass):
++    """Explicit offline Bogota to Izar filler schedule."""
++
++    pass
++
++
+ @transition_fork(to_fork=BPO3, from_fork=BPO2, at_timestamp=15_000)
+ class BPO2ToBPO3AtTime15k(TransitionBaseClass):
+     """BPO2 to BPO3 transition at Timestamp 15k."""
+diff --git a/packages/testing/src/execution_testing/specs/blockchain.py b/packages/testing/src/execution_testing/specs/blockchain.py
+index 374447edb83d35eb35ad7eb347a1059f962fbd71..fe040eda9d08806f72c43100b6fbe6b73bccb7b2 100644
+--- a/packages/testing/src/execution_testing/specs/blockchain.py
++++ b/packages/testing/src/execution_testing/specs/blockchain.py
+@@ -1267,6 +1267,16 @@ class BlockchainTest(BaseTest):
+                 reward=fork.get_reward(),
+                 blob_schedule=fork.blob_schedule(),
+                 expect_invalid=block.exception is not None,
++                parent_fork=self.fork.fork_at(
++                    block_number=max(0, int(env.number) - 1),
++                    timestamp=(
++                        env.parent_timestamp
++                        if env.parent_timestamp is not None
++                        else previous_env.timestamp
++                    ),
++                )
++                if fork.transition_tool_name() == "Izar"
++                else None,
+             ),
+             slow_request=self.is_tx_gas_heavy_test,
+         )
 diff --git a/src/ethereum/forks/bogota/fork.py b/src/ethereum/forks/bogota/fork.py
-index d9ac94f7315d8020597338aba9e4b2647a844b60..1f7ccf150797ef3057c0ff31696aac73b1fd972c 100644
+index d9ac94f7315d8020597338aba9e4b2647a844b60..becef09e612cdb75b42ce3099baaf181e5446357 100644
 --- a/src/ethereum/forks/bogota/fork.py
 +++ b/src/ethereum/forks/bogota/fork.py
 @@ -12,11 +12,11 @@ Entry point for the Ethereum specification.
@@ -24,7 +241,7 @@ index d9ac94f7315d8020597338aba9e4b2647a844b60..1f7ccf150797ef3057c0ff31696aac73
  from .block_access_lists import (
      BlockAccessListBuilder,
      build_block_access_list,
-@@ -48,18 +48,19 @@ from .requests import (
+@@ -48,19 +48,21 @@ from .requests import (
      BUILDER_EXIT_REQUEST_TYPE,
      BUILDER_PQ_REGISTRATION_REQUEST_TYPE,
      CONSOLIDATION_REQUEST_TYPE,
@@ -43,9 +260,11 @@ index d9ac94f7315d8020597338aba9e4b2647a844b60..1f7ccf150797ef3057c0ff31696aac73
      get_account,
 +    get_account_optional,
      get_code,
++    get_storage,
      incorporate_tx_into_block,
      increment_nonce,
-@@ -145,8 +146,7 @@ MAX_RLP_BLOCK_SIZE = MAX_BLOCK_SIZE - SAFETY_MARGIN
+     set_account_balance,
+@@ -145,8 +147,7 @@ MAX_RLP_BLOCK_SIZE = MAX_BLOCK_SIZE - SAFETY_MARGIN
  
  
  @final
@@ -55,96 +274,15 @@ index d9ac94f7315d8020597338aba9e4b2647a844b60..1f7ccf150797ef3057c0ff31696aac73
  class ChainContext:
      """
      Chain context needed for block execution.
-@@ -161,6 +161,8 @@ class ChainContext:
-     parent_header: Header | PreviousHeader
-     """Parent header used for header validation and system contracts."""
- 
-+    registry_fixture: registry_deposit.RegistryDepositFixture | None = None
-+
- 
- @final
- @dataclass
-@@ -172,6 +174,7 @@ class BlockChain:
-     blocks: List[Block]
-     state: State
-     chain_id: U64
-+    registry_fixture: registry_deposit.RegistryDepositFixture | None = None
- 
- 
- def apply_fork(old: BlockChain) -> BlockChain:
-@@ -264,6 +267,8 @@ def state_transition(chain: BlockChain, block: Block) -> None:
-         chain_id=chain.chain_id,
-         block_hashes=get_last_256_block_hashes(chain),
-         parent_header=chain.blocks[-1].header,
-+        # The no-op fork transition can retain the previous chain object.
-+        registry_fixture=getattr(chain, "registry_fixture", None),
-     )
- 
-     block_diff = execute_block(block, chain.state, chain_context)
-@@ -332,6 +337,7 @@ def execute_block(
-         block_env=block_env,
-         transactions=block.transactions,
-         withdrawals=block.withdrawals,
-+        registry_fixture=chain_context.registry_fixture,
-     )
-     block_diff = extract_block_diff(block_state)
-     block_state_root = pre_state.compute_state_root(block_diff)
-@@ -813,6 +819,7 @@ def apply_body(
-     block_env: vm.BlockEnvironment,
-     transactions: Tuple[LegacyTransaction | Bytes, ...],
-     withdrawals: Tuple[Withdrawal, ...],
-+    registry_fixture: registry_deposit.RegistryDepositFixture | None = None,
- ) -> vm.BlockOutput:
-     """
-     Executes a block.
-@@ -832,6 +839,8 @@ def apply_body(
-         Transactions included in the block.
-     withdrawals :
-         Withdrawals to be processed in the current block.
-+    registry_fixture :
-+        Optional private coverage and cutoff parameters.
- 
-     Returns
-     -------
-@@ -840,6 +849,11 @@ def apply_body(
+@@ -840,6 +841,7 @@ def apply_body(
  
      """
      block_output = vm.BlockOutput()
-+    if registry_fixture is not None:
-+        if block_env.number < registry_fixture.coverage_start:
-+            raise InvalidBlock("Bogota precedes fixture coverage start")
-+        verify_registry_deployments(block_env)
-+        require_deposit_absent(block_env)
++    prepare_registry_block(block_env)
  
      process_unchecked_system_transaction(
          block_env=block_env,
-@@ -866,8 +880,12 @@ def apply_body(
-     process_general_purpose_requests(
-         block_env=block_env,
-         block_output=block_output,
-+        registry_fixture=registry_fixture,
-     )
- 
-+    if registry_fixture is not None:
-+        require_deposit_absent(block_env)
-+
-     block_output.block_access_list = build_block_access_list(
-         block_env.block_access_list_builder, block_env.state
-     )
-@@ -884,6 +902,7 @@ def apply_body(
- def process_general_purpose_requests(
-     block_env: vm.BlockEnvironment,
-     block_output: vm.BlockOutput,
-+    registry_fixture: registry_deposit.RegistryDepositFixture | None = None,
- ) -> None:
-     """
-     Process all the requests in the block.
-@@ -894,13 +913,17 @@ def process_general_purpose_requests(
-         The execution environment for the Block.
-     block_output :
-         The block output for the current block.
-+    registry_fixture :
-+        Active private coverage and cutoff parameters.
+@@ -897,10 +899,12 @@ def process_general_purpose_requests(
  
      """
      # Requests are to be in ascending order of request type
@@ -160,21 +298,17 @@ index d9ac94f7315d8020597338aba9e4b2647a844b60..1f7ccf150797ef3057c0ff31696aac73
  
      system_withdrawal_tx_output = process_checked_system_transaction(
          block_env=block_env,
-@@ -925,6 +948,13 @@ def process_general_purpose_requests(
+@@ -925,6 +929,9 @@ def process_general_purpose_requests(
              + system_consolidation_tx_output.return_data
          )
  
-+    validator_registrations = b""
-+    if registry_fixture is not None:
-+        if block_env.number == registry_fixture.coverage_start:
-+            set_registry_authority(block_env, SYSTEM_ADDRESS, True)
-+        validator_registrations = dequeue_validator_registrations(block_env)
-+        cover_validator_registrations(block_env, validator_registrations)
++    validator_registrations = dequeue_validator_registrations(block_env)
++    cover_validator_registrations(block_env, validator_registrations)
 +
      system_builder_deposit_tx_output = process_checked_system_transaction(
          block_env=block_env,
          target_address=BUILDER_DEPOSIT_CONTRACT_ADDRESS,
-@@ -949,18 +979,12 @@ def process_general_purpose_requests(
+@@ -949,18 +956,9 @@ def process_general_purpose_requests(
              + system_builder_exit_tx_output.return_data
          )
  
@@ -185,9 +319,7 @@ index d9ac94f7315d8020597338aba9e4b2647a844b60..1f7ccf150797ef3057c0ff31696aac73
 -            data=b"",
 -        )
 -    )
-+    if registry_fixture is None:
-+        validator_registrations = dequeue_validator_registrations(block_env)
- 
+-
 -    if len(system_validator_pq_registration_tx_output.return_data) > 0:
 +    if validator_registrations:
          requests_from_execution.append(
@@ -197,22 +329,43 @@ index d9ac94f7315d8020597338aba9e4b2647a844b60..1f7ccf150797ef3057c0ff31696aac73
          )
  
      system_builder_pq_registration_tx_output = (
-@@ -971,6 +995,11 @@ def process_general_purpose_requests(
+@@ -971,12 +969,147 @@ def process_general_purpose_requests(
          )
      )
  
-+    if registry_fixture is not None:
-+        cover_builder_registrations(
-+            block_env, system_builder_pq_registration_tx_output.return_data
-+        )
++    cover_builder_registrations(
++        block_env, system_builder_pq_registration_tx_output.return_data
++    )
 +
      if len(system_builder_pq_registration_tx_output.return_data) > 0:
          requests_from_execution.append(
              BUILDER_PQ_REGISTRATION_REQUEST_TYPE
-@@ -978,6 +1007,130 @@ def process_general_purpose_requests(
+             + system_builder_pq_registration_tx_output.return_data
          )
  
- 
++    require_deposit_absent(block_env)
++
++
++def prepare_registry_block(block_env: vm.BlockEnvironment) -> None:
++    """
++    Check the registry deployment and SYSTEM grant in parent state.
++    """
++    verify_registry_deployments(block_env)
++    require_deposit_absent(block_env)
++    grant_slot = keccak256(
++        SYSTEM_ADDRESS.rjust(32, b"\x00") + (1).to_bytes(32, "big")
++    )
++    if (
++        get_storage(
++            TransactionState(parent=block_env.state),
++            registry_deposit.REGISTRY_ADDRESS,
++            grant_slot,
++        )
++        != 1
++    ):
++        raise InvalidBlock("Missing pre-Bogota registry SYSTEM grant")
++
++
 +def dequeue_validator_registrations(block_env: vm.BlockEnvironment) -> Bytes:
 +    """
 +    Dequeue validator registrations through the existing checked system call.
@@ -254,21 +407,6 @@ index d9ac94f7315d8020597338aba9e4b2647a844b60..1f7ccf150797ef3057c0ff31696aac73
 +    result = process_checked_system_transaction(block_env, address, data)
 +    if result.return_data:
 +        raise InvalidBlock("Unexpected system call return data")
-+
-+
-+def set_registry_authority(
-+    block_env: vm.BlockEnvironment, writer: Address, enabled: bool
-+) -> None:
-+    """
-+    Set an explicit registry writer grant through the registry ABI.
-+    """
-+    checked_empty_call(
-+        block_env,
-+        registry_deposit.REGISTRY_ADDRESS,
-+        registry_deposit.SET_AUTHORITY
-+        + writer.rjust(32, b"\x00")
-+        + int(enabled).to_bytes(32, "big"),
-+    )
 +
 +
 +def cover_validator_registrations(
@@ -336,27 +474,18 @@ index d9ac94f7315d8020597338aba9e4b2647a844b60..1f7ccf150797ef3057c0ff31696aac73
 +        registry_deposit.SET_VALUE + application_key + occupied,
 +    )
 +
-+
+ 
  def update_sender_state(
      block_env: vm.BlockEnvironment,
-     tx_env: vm.TransactionEnvironment,
 diff --git a/src/ethereum/forks/bogota/registry_deposit.py b/src/ethereum/forks/bogota/registry_deposit.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..bd94d94b1658cb7b6519c44d169c144224628cec
+index 0000000000000000000000000000000000000000..1edb0761314740b09fe0eb1a4828decbb42aa267
 --- /dev/null
 +++ b/src/ethereum/forks/bogota/registry_deposit.py
-@@ -0,0 +1,66 @@
+@@ -0,0 +1,36 @@
 +"""
-+Configure registry coverage and credential funding for private fork fixtures.
++Define the deployment bindings and registration framing for registry coverage.
 +"""
-+
-+from dataclasses import dataclass
-+from typing import final
-+
-+from ethereum_types.bytes import Bytes
-+from ethereum_types.numeric import Uint
-+
-+from ethereum.crypto.hash import Hash32
 +
 +from .utils.hexadecimal import hex_to_address
 +
@@ -381,9 +510,8 @@ index 0000000000000000000000000000000000000000..bd94d94b1658cb7b6519c44d169c1442
 +)
 +GET_VALUE = bytes.fromhex("69843940")
 +SET_VALUE = bytes.fromhex("15459db9")
-+SET_AUTHORITY = bytes.fromhex("b5f0d35c")
 +VALIDATOR_OCCUPANCY_DOMAIN = b"PQ validator key occupancy"
-+# Offline split-fork fixture constant, pending protocol selection.
++# Offline fixture constant, pending protocol selection.
 +BUILDER_OCCUPANCY_DOMAIN = b"PQ builder key occupancy"
 +BUILDER_RECORD_SIZE = 108
 +BUILDER_PQ_DATA_OFFSET = 68
@@ -391,27 +519,6 @@ index 0000000000000000000000000000000000000000..bd94d94b1658cb7b6519c44d169c1442
 +VALIDATOR_RECORD_SIZE = 150
 +VALIDATOR_PQ_DATA_OFFSET = 68
 +MAX_VALIDATOR_REGISTRATIONS = 1024
-+
-+
-+@final
-+@dataclass(frozen=True)
-+class RegistryDepositFixture:
-+    """
-+    Pin a private dequeue coverage window and the cutoff parent.
-+    """
-+
-+    coverage_start: Uint
-+    cutoff: Uint
-+    activation_parent_hash: Hash32
-+    deposit_runtime: Bytes = b""
-+    builder_funding: bool = False
-+
-+    def __post_init__(self) -> None:
-+        """
-+        Require a bounded fixture with a nonempty coverage window.
-+        """
-+        if not Uint(0) < self.coverage_start < self.cutoff:
-+            raise ValueError("Invalid registry coverage window")
 diff --git a/src/ethereum/forks/bogota/requests.py b/src/ethereum/forks/bogota/requests.py
 index f5f15e9a7520b296035d23cb870e791037c69de1..81deaa8ea67b5e213c792706bd7162d5359dcdd8 100644
 --- a/src/ethereum/forks/bogota/requests.py
@@ -2262,10 +2369,10 @@ index 0000000000000000000000000000000000000000..d6705c5f8d6967cd4e250f5c361065b3
 +    """
 diff --git a/src/ethereum/forks/izar/fork.py b/src/ethereum/forks/izar/fork.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..3b1effab6719fec1aee0a36e94a7f98539b7c9a0
+index 0000000000000000000000000000000000000000..7ed759c8c2296fd498841ce3305b5f64b11a68a5
 --- /dev/null
 +++ b/src/ethereum/forks/izar/fork.py
-@@ -0,0 +1,1319 @@
+@@ -0,0 +1,1305 @@
 +"""
 +Ethereum Specification.
 +
@@ -2295,7 +2402,6 @@ index 0000000000000000000000000000000000000000..3b1effab6719fec1aee0a36e94a7f985
 +    InvalidSenderError,
 +)
 +from ethereum.forks.bogota.blocks import Header as PreviousHeader
-+from ethereum.forks.bogota.registry_deposit import RegistryDepositFixture
 +from ethereum.merkle_patricia_trie import root, trie_set
 +from ethereum.state import EMPTY_CODE_HASH, Address, BlockDiff
 +from ethereum.state_mpt import State, apply_changes_to_state
@@ -2429,8 +2535,6 @@ index 0000000000000000000000000000000000000000..3b1effab6719fec1aee0a36e94a7f985
 +    parent_header: Header | PreviousHeader
 +    """Parent header used for header validation and system contracts."""
 +
-+    registry_fixture: RegistryDepositFixture | None = None
-+
 +
 +@final
 +@dataclass
@@ -2442,7 +2546,6 @@ index 0000000000000000000000000000000000000000..3b1effab6719fec1aee0a36e94a7f985
 +    blocks: List[Block]
 +    state: State
 +    chain_id: U64
-+    registry_fixture: RegistryDepositFixture | None = None
 +
 +
 +def apply_fork(old: BlockChain) -> BlockChain:
@@ -2535,8 +2638,6 @@ index 0000000000000000000000000000000000000000..3b1effab6719fec1aee0a36e94a7f985
 +        chain_id=chain.chain_id,
 +        block_hashes=get_last_256_block_hashes(chain),
 +        parent_header=chain.blocks[-1].header,
-+        # The no-op fork transition can retain the previous chain object.
-+        registry_fixture=getattr(chain, "registry_fixture", None),
 +    )
 +
 +    block_diff = execute_block(block, chain.state, chain_context)
@@ -2605,7 +2706,7 @@ index 0000000000000000000000000000000000000000..3b1effab6719fec1aee0a36e94a7f985
 +        block_env=block_env,
 +        transactions=block.transactions,
 +        withdrawals=block.withdrawals,
-+        registry_fixture=chain_context.registry_fixture,
++        parent_header=parent_header,
 +    )
 +    block_diff = extract_block_diff(block_state)
 +    block_state_root = pre_state.compute_state_root(block_diff)
@@ -3087,7 +3188,7 @@ index 0000000000000000000000000000000000000000..3b1effab6719fec1aee0a36e94a7f985
 +    block_env: vm.BlockEnvironment,
 +    transactions: Tuple[LegacyTransaction | Bytes, ...],
 +    withdrawals: Tuple[Withdrawal, ...],
-+    registry_fixture: RegistryDepositFixture | None = None,
++    parent_header: Header | PreviousHeader,
 +) -> vm.BlockOutput:
 +    """
 +    Executes a block.
@@ -3107,8 +3208,8 @@ index 0000000000000000000000000000000000000000..3b1effab6719fec1aee0a36e94a7f985
 +        Transactions included in the block.
 +    withdrawals :
 +        Withdrawals to be processed in the current block.
-+    registry_fixture :
-+        Optional private coverage and cutoff parameters.
++    parent_header :
++        Parent header in its originating fork type.
 +
 +    Returns
 +    -------
@@ -3117,11 +3218,9 @@ index 0000000000000000000000000000000000000000..3b1effab6719fec1aee0a36e94a7f985
 +
 +    """
 +    block_output = vm.BlockOutput()
-+    if registry_fixture is None or block_env.number < registry_fixture.cutoff:
-+        raise InvalidBlock("Missing Izar fixture activation")
-+    if block_env.number == registry_fixture.cutoff:
-+        install_deposit_fixture(block_env, registry_fixture)
-+    verify_registry_deployments(block_env, registry_fixture.builder_funding)
++    # The dispatcher decodes each parent under its originating fork.
++    activating = isinstance(parent_header, PreviousHeader)
++    prepare_registry_block(block_env, activating)
 +
 +    process_unchecked_system_transaction(
 +        block_env=block_env,
@@ -3148,7 +3247,7 @@ index 0000000000000000000000000000000000000000..3b1effab6719fec1aee0a36e94a7f985
 +    process_general_purpose_requests(
 +        block_env=block_env,
 +        block_output=block_output,
-+        registry_fixture=registry_fixture,
++        activating=activating,
 +    )
 +
 +    block_output.block_access_list = build_block_access_list(
@@ -3167,7 +3266,7 @@ index 0000000000000000000000000000000000000000..3b1effab6719fec1aee0a36e94a7f985
 +def process_general_purpose_requests(
 +    block_env: vm.BlockEnvironment,
 +    block_output: vm.BlockOutput,
-+    registry_fixture: RegistryDepositFixture | None = None,
++    activating: bool,
 +) -> None:
 +    """
 +    Process all the requests in the block.
@@ -3178,8 +3277,8 @@ index 0000000000000000000000000000000000000000..3b1effab6719fec1aee0a36e94a7f985
 +        The execution environment for the Block.
 +    block_output :
 +        The block output for the current block.
-+    registry_fixture :
-+        Active private coverage and cutoff parameters.
++    activating :
++        Whether this block is the first Izar block.
 +
 +    """
 +    # Requests are to be in ascending order of request type
@@ -3231,13 +3330,8 @@ index 0000000000000000000000000000000000000000..3b1effab6719fec1aee0a36e94a7f985
 +            + system_builder_exit_tx_output.return_data
 +        )
 +
-+    assert registry_fixture is not None
-+    requests_from_execution.extend(
-+        extract_funding_requests(
-+            block_output, builder_funding=registry_fixture.builder_funding
-+        )
-+    )
-+    if block_env.number == registry_fixture.cutoff:
++    requests_from_execution.extend(extract_funding_requests(block_output))
++    if activating:
 +        set_registry_authority(block_env, SYSTEM_ADDRESS, False)
 +        set_registry_authority(
 +            block_env, registry_deposit.DEPOSIT_ADDRESS, True
@@ -3249,37 +3343,40 @@ index 0000000000000000000000000000000000000000..3b1effab6719fec1aee0a36e94a7f985
 +        checked_empty_call(block_env, registry_deposit.DEPOSIT_ADDRESS, b"")
 +
 +
-+def install_deposit_fixture(
-+    block_env: vm.BlockEnvironment, fixture: RegistryDepositFixture
++def prepare_registry_block(
++    block_env: vm.BlockEnvironment, activating: bool
 +) -> None:
 +    """
-+    Install the inhibited constructor state for the pinned private parent.
++    Install and check the fork-bound registry deployments.
++    """
++    if activating:
++        install_inhibited_deposit(block_env)
++    verify_registry_deployments(block_env)
++
++
++def install_inhibited_deposit(block_env: vm.BlockEnvironment) -> None:
++    """
++    Install the inhibited constructor-equivalent deposit state.
 +
 +    Model a fork allocation at the fixture address. Keep it in the block
 +    overlay so a failed activation cannot commit code, storage or grants.
 +    """
-+    if block_env.block_hashes[-1] != fixture.activation_parent_hash:
-+        raise InvalidBlock("Unexpected fixture activation parent")
 +    state = TransactionState(parent=block_env.state)
 +    address = registry_deposit.DEPOSIT_ADDRESS
 +    if get_account_optional(state, address) is not None:
 +        raise InvalidBlock("Deposit fixture address already occupied")
 +    increment_nonce(state, address)
-+    set_code(state, address, fixture.deposit_runtime)
++    set_code(state, address, registry_deposit.DEPOSIT_RUNTIME)
 +    set_storage(state, address, Bytes32(bytes(32)), U256(U256.MAX_VALUE))
 +    incorporate_tx_into_block(state, block_env.block_access_list_builder)
 +
 +
-+def verify_registry_deployments(
-+    block_env: vm.BlockEnvironment, builder_funding: bool
-+) -> None:
++def verify_registry_deployments(block_env: vm.BlockEnvironment) -> None:
 +    """
 +    Require the reviewed fixture code before executing the block.
 +    """
 +    state = TransactionState(parent=block_env.state)
 +    for address, expected_hash in registry_deposit.RUNTIME_HASHES:
-+        if builder_funding and address == registry_deposit.DEPOSIT_ADDRESS:
-+            expected_hash = registry_deposit.BUILDER_DEPOSIT_RUNTIME_HASH
 +        code = get_code(state, get_account(state, address).code_hash)
 +        if sha256(code).digest() != expected_hash:
 +            raise InvalidBlock("Unexpected registry fixture deployment")
@@ -3311,9 +3408,7 @@ index 0000000000000000000000000000000000000000..3b1effab6719fec1aee0a36e94a7f985
 +    )
 +
 +
-+def extract_funding_requests(
-+    block_output: vm.BlockOutput, *, builder_funding: bool = False
-+) -> list[Bytes]:
++def extract_funding_requests(block_output: vm.BlockOutput) -> list[Bytes]:
 +    """
 +    Collect distinct deposit and top-up batches from anonymous funding logs.
 +    """
@@ -3328,9 +3423,7 @@ index 0000000000000000000000000000000000000000..3b1effab6719fec1aee0a36e94a7f985
 +        elif len(log.data) == 49 and log.data[0] == 1:
 +            top_ups.append(log.data[1:])
 +        elif (
-+            builder_funding
-+            and len(log.data)
-+            == 1 + registry_deposit.BUILDER_DEPOSIT_RECORD_SIZE
++            len(log.data) == 1 + registry_deposit.BUILDER_DEPOSIT_RECORD_SIZE
 +            and log.data[0] == registry_deposit.BUILDER_DEPOSIT_LOG_TAG
 +        ):
 +            builder_deposits.append(log.data[1:])
@@ -4028,10 +4121,10 @@ index 0000000000000000000000000000000000000000..c5fd6046df55d8d2d753362c84d73597
 +    )
 diff --git a/src/ethereum/forks/izar/registry_deposit.py b/src/ethereum/forks/izar/registry_deposit.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..491aae33a937c50d09c1f87aa6ad08ec196ba3c2
+index 0000000000000000000000000000000000000000..116d08098a4e8e9727971d13df27194319e3d49c
 --- /dev/null
 +++ b/src/ethereum/forks/izar/registry_deposit.py
-@@ -0,0 +1,45 @@
+@@ -0,0 +1,111 @@
 +"""
 +Configure registry coverage and credential funding for private fork fixtures.
 +"""
@@ -4042,7 +4135,7 @@ index 0000000000000000000000000000000000000000..491aae33a937c50d09c1f87aa6ad08ec
 +DEPOSIT_ADDRESS = hex_to_address("0x0000000000000000000000000000000000008394")
 +VERIFIER_ADDRESS = hex_to_address("0x0435cdb9d078c10dd7bf49838f916c1a260c8483")
 +
-+# SHA-256 of the decoded runtime artifacts at 08b6bd57e179.
++# Decoded runtime hashes: registry/verifier at 08b6bd57, deposit at 2911559a.
 +RUNTIME_HASHES = (
 +    (
 +        REGISTRY_ADDRESS,
@@ -4053,7 +4146,7 @@ index 0000000000000000000000000000000000000000..491aae33a937c50d09c1f87aa6ad08ec
 +    (
 +        DEPOSIT_ADDRESS,
 +        bytes.fromhex(
-+            "0d1373dbc88948400b3c08e219891e52ade88b3e5967a5e8c675e4741bffd182"
++            "3a36056bf223e70b3c974a54095f1c80e86ade8e48c71c210be1872ac7ac04bf"
 +        ),
 +    ),
 +    (
@@ -4069,9 +4162,75 @@ index 0000000000000000000000000000000000000000..491aae33a937c50d09c1f87aa6ad08ec
 +TOP_UP_REQUEST_TYPE = b"\x0a"
 +
 +
-+# Offline runtime builder candidate 2911559a0221adbed1fe37c721d7aeed4e3466bf.
-+BUILDER_DEPOSIT_RUNTIME_HASH = bytes.fromhex(
-+    "3a36056bf223e70b3c974a54095f1c80e86ade8e48c71c210be1872ac7ac04bf"
++# Offline builder runtime candidate 2911559a0221adbed1fe37c721d7aeed4e3466bf.
++DEPOSIT_RUNTIME = bytes.fromhex(
++    "361561093d575f3560f81c805f146053578060011461045c578060031461083a57806004"
++    "146108c657806005146108e5578060061461056357806007146061578060091461022e57"
++    "60081461090d57610968565b50366109591861096857606b565b5036608118610968575b"
++    "5f546109685760793560c01c66ff00ff00ff00ff8160081c8116911660081b1765ffff00"
++    "00ffff8160101c8116911660101b1763ffffffff8160201c8116911660201b1780159063"
++    "3b9aca000234181761096857600154610a80526020610a80511015610968577fc3f14552"
++    "8da5dd961ede3ae73ffc5839737c5530b916932917b5b7df618aae255f52602860016020"
++    "3760485f20610a40527f6984394000000000000000000000000000000000000000000000"
++    "0000000000005f52610a40516004526020610ae060245f6183955afa153d602018176109"
++    "68573660811461078057610ae051610968577fb0f0d2ab54a16122bdbe047d9f993ba768"
++    "f46682d9dfc36ff8d89c05d7f6894f5f52466020523060601b6040526078600160543760"
++    "cc5f20610a60527fde8f50a1000000000000000000000000000000000000000000000000"
++    "000000005f52606060045260c060245261012060445260286064525f60a4526028600160"
++    "8437602860c452610a605160e4525f610104526108d8610124525f610a04526108d86081"
++    "6101443760205f610a245f730435cdb9d078c10dd7bf49838f916c1a260c84835afa153d"
++    "602018175f5160011817610968576107d8565b503661091d18610968575f546109685760"
++    "3d3560c01c66ff00ff00ff00ff8160081c8116911660081b1765ffff0000ffff8160101c"
++    "8116911660101b1763ffffffff8160201c8116911660201b17801590633b9aca00023418"
++    "1761096857600354610a80526004610a805110156109685760293560601c15610968577f"
++    "0977c459a4dd61a1b28031e66b4e0801d3024041173e0fb20d2d8f05b616f1985f526028"
++    "600160203760485f20610a40527f69843940000000000000000000000000000000000000"
++    "000000000000000000005f52610a40516004526020610ae060245f6183955afa153d6020"
++    "181761096857610ae051610968577fe4b335fdd51eb933d93ea99191de8178000ef9fd50"
++    "e7eef8671c443bbe1d553d5f52466020523060601b604052603c600160543760905f2061"
++    "0a60527fde8f50a100000000000000000000000000000000000000000000000000000000"
++    "5f52606060045260c060245261012060445260286064525f60a452602860016084376028"
++    "60c452610a605160e4525f610104526108d8610124525f610a04526108d8604561014437"
++    "60205f610a245f730435cdb9d078c10dd7bf49838f916c1a260c84835afa153d60201817"
++    "5f51600118176109685760016024527f15459db900000000000000000000000000000000"
++    "0000000000000000000000005f52610a40516004526183953b15610968575f5f60445f5f"
++    "6183955af1153d1761096857610a805160010160035560455f5f3760025f5360455fa000"
++    "5b5036603118610968575f546109685760293560c01c66ff00ff00ff00ff8160081c8116"
++    "911660081b1765ffff0000ffff8160101c8116911660101b1763ffffffff8160201c8116"
++    "911660201b17801590633b9aca000234181761096857600254610a80526020610a805110"
++    "15610968577fc3f145528da5dd961ede3ae73ffc5839737c5530b916932917b5b7df618a"
++    "ae255f526028600160203760485f20610a40527f69843940000000000000000000000000"
++    "000000000000000000000000000000005f52610a40516004526020610ae060245f618395"
++    "5afa153d6020181761096857610ae05160011861096857610a805160010160025560315f"
++    "5f3760015f5360315fa0005b503661095118610968575f546109685734610968577fc3f1"
++    "45528da5dd961ede3ae73ffc5839737c5530b916932917b5b7df618aae255f5260286001"
++    "60203760485f20610a40527f698439400000000000000000000000000000000000000000"
++    "00000000000000005f52610a40516004526020610ae060245f6183955afa153d60201817"
++    "61096857610ae051610968577fb0f0d2ab54a16122bdbe047d9f993ba768f46682d9dfc3"
++    "6ff8d89c05d7f6894f5f52466020523060601b6040526078600160543760cc5f20610a60"
++    "52610a60516001901115610968577fde8f50a10000000000000000000000000000000000"
++    "00000000000000000000005f52606060045260c060245261012060445260286064525f60"
++    "a45260286001608437602860c452610a605160e4525f610104526108d8610124525f610a"
++    "04526108d860796101443760205f610a245f730435cdb9d078c10dd7bf49838f916c1a26"
++    "0c84835afa153d602018175f516001181761096857610a60516024527f15459db9000000"
++    "000000000000000000000000000000000000000000000000005f52610a40516004526183"
++    "953b15610968575f5f60445f5f6183955af1153d176109685760205f5260786020525f60"
++    "a052607860016040377fc3f145528da5dd961ede3ae73ffc5839737c5530b916932917b5"
++    "b7df618aae25610a40517f032716d21571829d8b1937d1f33bd287791f6fb77792220865"
++    "d9ea6e5fb7847560c05fa3005b7fb0f0d2ab54a16122bdbe047d9f993ba768f46682d9df"
++    "c36ff8d89c05d7f6894f5f52466020523060601b6040526078600160543760cc5f20610a"
++    "6052610a6051600190111561096857610a6051610ae05118610968575b60016024527f15"
++    "459db9000000000000000000000000000000000000000000000000000000005f52610a40"
++    "516004526183953b15610968575f5f60445f5f6183955af1153d1761096857610a805160"
++    "010160015560815f5f375f5f5360815fa0005b50366029186109685734610968577fc3f1"
++    "45528da5dd961ede3ae73ffc5839737c5530b916932917b5b7df618aae255f5260286001"
++    "60203760485f20610a40527f698439400000000000000000000000000000000000000000"
++    "00000000000000005f52610a40516004526020610ae060245f6183955afa153d60201817"
++    "61096857610ae0511515610906565b50366001186109685734610968575f546109045760"
++    "0154602003610906565b50366001186109685734610968575f5461090457600254602003"
++    "610906565b5f5b5f5260205ff35b3660011861096857343373ffffffffffffffffffffff"
++    "fffffffffffffffffe1817610968575f5415610968575f5f555b343373ffffffffffffff"
++    "fffffffffffffffffffffffffe1817610968575f6001555f6002555f600355005b5f5ffd"
 +)
 +BUILDER_DEPOSIT_LOG_TAG = 2
 +BUILDER_DEPOSIT_RECORD_SIZE = 68
@@ -19650,10 +19809,10 @@ index 0000000000000000000000000000000000000000..98ba815cb73f888fc2322c356de334a1
 +    return stack.append(value)
 diff --git a/src/ethereum_spec_tools/registry_replay.py b/src/ethereum_spec_tools/registry_replay.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..3b73bcc426e5d18968a157f463f86b1262814f47
+index 0000000000000000000000000000000000000000..fb5e91cbefc3055b1b79c47eb44cde5165e545b0
 --- /dev/null
 +++ b/src/ethereum_spec_tools/registry_replay.py
-@@ -0,0 +1,269 @@
+@@ -0,0 +1,259 @@
 +"""Prepare and verify private Bogota/Izar blocks for paired replay."""
 +
 +import argparse
@@ -19668,7 +19827,6 @@ index 0000000000000000000000000000000000000000..3b73bcc426e5d18968a157f463f86b12
 +
 +from ethereum.crypto.hash import keccak256
 +from ethereum.fork_criteria import ByBlockNumber
-+from ethereum.forks.bogota.registry_deposit import RegistryDepositFixture
 +from ethereum.merkle_patricia_trie import root, trie_get
 +from ethereum.state import Address
 +from ethereum.state_mpt import state_root
@@ -19738,10 +19896,10 @@ index 0000000000000000000000000000000000000000..3b73bcc426e5d18968a157f463f86b12
 +            raise ValueError("Noncanonical signed transaction")
 +        transactions.append(encoded)
 +    txs = tuple(transactions)
-+    if selected.active_fork.short_name == "amsterdam":
-+        output = fork.apply_body(env, txs, ())
++    if selected.active_fork.short_name == "izar":
++        output = fork.apply_body(env, txs, (), parent)
 +    else:
-+        output = fork.apply_body(env, txs, (), chain.registry_fixture)
++        output = fork.apply_body(env, txs, ())
 +    diff = fork.extract_block_diff(env.state)
 +    header = fork.Header(
 +        parent_hash=env.block_hashes[-1],
@@ -19839,27 +19997,20 @@ index 0000000000000000000000000000000000000000..3b73bcc426e5d18968a157f463f86b12
 +    """
 +    Prepare and import supplied offline bodies without signing transactions.
 +
-+    Supply the preceding EL block hash when replaying through Izar.
++    Select the private schedule and use the native fork transition.
 +    """
 +    coverage = Uint(quantity(data["coverage_start"]))
 +    cutoff = Uint(quantity(data["cutoff"]))
-+    if "migration" in data:
-+        raise ValueError(
-+            "Surviving-key migration is disabled in this schedule"
-+        )
-+    parent = data.get("activation_parent_hash")
-+    builder_funding = data.get("builder_funding", False)
-+    if not isinstance(builder_funding, bool):
-+        raise ValueError("builder_funding must be a boolean")
-+    fixture = RegistryDepositFixture(
-+        coverage,
-+        cutoff,
-+        Bytes32(from_hex(parent))
-+        if parent is not None
-+        else Bytes32(bytes(32)),
-+        from_hex(data["deposit_runtime"]),
-+        builder_funding=builder_funding,
-+    )
++    if not Uint(0) < coverage < cutoff:
++        raise ValueError("Invalid native fork schedule")
++    legacy_fields = {
++        "migration",
++        "activation_parent_hash",
++        "deposit_runtime",
++        "builder_funding",
++    }
++    if legacy_fields.intersection(data):
++        raise ValueError("Use the original replay revision for fixture inputs")
 +    forks: list[Hardfork] = [
 +        ScheduledFork("amsterdam", Uint(0)),
 +        ScheduledFork("bogota", coverage),
@@ -19880,13 +20031,11 @@ index 0000000000000000000000000000000000000000..3b73bcc426e5d18968a157f463f86b12
 +    chain = (
 +        forks[1]
 +        .module("fork")
-+        .BlockChain([genesis], state, U64(quantity(data["chain_id"])), fixture)
++        .BlockChain([genesis], state, U64(quantity(data["chain_id"])))
 +    )
 +    dispatch = ForkTracking(forks, Uint(0), genesis.header.timestamp)
 +    rows = []
 +    for entry in data["blocks"]:
-+        if dispatch.block_number + Uint(1) >= cutoff and parent is None:
-+            raise ValueError("Activation parent hash required for Izar")
 +        context = BlockContext(
 +            timestamp=U256(quantity(entry["timestamp"])),
 +            slot=U64(quantity(entry["slot"])),
@@ -19923,86 +20072,55 @@ index 0000000000000000000000000000000000000000..3b73bcc426e5d18968a157f463f86b12
 +
 +if __name__ == "__main__":
 +    main()
+diff --git a/src/ethereum_spec_tools/utils.py b/src/ethereum_spec_tools/utils.py
+index c0466696ac751ebe00ab88be826c3765047df569..4f6c7e31493cd679340b4321f8a5abb8f8ca4f2f 100644
+--- a/src/ethereum_spec_tools/utils.py
++++ b/src/ethereum_spec_tools/utils.py
+@@ -25,6 +25,9 @@ from ethereum_spec_tools.forks import Hardfork
+ W = TypeVar("W", Uint, U64, U256)
+ 
+ EXCEPTION_MAPS = {
++    "BogotaToIzarAt5": {
++        "fork_blocks": [("bogota", 0), ("izar", 5)],
++    },
+     "FrontierToHomesteadAt5": {
+         "fork_blocks": [("frontier", 0), ("homestead", 5)],
+     },
 diff --git a/tests/json_loader/registry_deposit_data/README.md b/tests/json_loader/registry_deposit_data/README.md
 new file mode 100644
-index 0000000000000000000000000000000000000000..b1fd253cb43f521c59d9e465586ed91c24a0a172
+index 0000000000000000000000000000000000000000..f65c9f24591a7bcddac5e7666ba9ad470ee1d657
 --- /dev/null
 +++ b/tests/json_loader/registry_deposit_data/README.md
-@@ -0,0 +1,74 @@
-+# Private Hegota registry and credential-deposit fixture
+@@ -0,0 +1,29 @@
++# Offline registry and deposit fixtures
 +
-+| Input | Revision | Base |
-+| --- | --- | --- |
-+| Hegota execution specification | `370d8cba2b165287e5c99c9828ece9e869358d5a` | Official upstream fixture pin |
-+| Reviewed runtime | `08b6bd57e179036757341c9685ce4def84101514` | `ad67519a33ab16eb4e91bfd083adeb6557ec5ae2` |
-+| Accepted EIP draft | `ef43c3707213d21ec27e6616d992ea8b563a0a8d` | `d5a394b68763d97ac45eae32bcf81aede9b47e90` |
-+| Typed functional model | `ba5e8de0139f3f998556f791192ac3718c6957c3` | `808a662ccc26b390fb41665851ad7204a1f27589` |
++These fixtures exercise the Bogota and Izar execution transitions on an
++offline chain. Exact registry and deposit runtimes are pinned by the
++fork's code hashes. The EEST Bogota blockchain allocation includes the
++registry and SYSTEM authority slot before the first Bogota block.
 +
-+Copy the two runtime files from the runtime source's `tests/fixtures/bytecode/` and
-+the shared vectors from `tests/fixtures/`. The vectors' SHA-256 is
-+`642cbfdb2ebf6dd964cb11f7db67b2d93f2e89df75774e78c41f375e42be9b2e`.
-+The verifier comes from the existing EEST Bogota allocation and its
-+decoded bytes match the runtime verifier hash. The private allocation
-+installs nonce one, an empty registry and an inhibited deposit account
-+(all ones in slot zero), matching the constructor state. Deployment of a
-+live contract and authenticated initialization are separate decisions.
++Bogota records occupancy for validator and builder registration keys
++as the EIP-8483 queues are dequeued, preserves their request bytes, and
++requires the new deposit address to remain absent. Validator
++consolidations are excluded from occupancy tracking.
 +
-+| Stage | System authority | Deposit authority | Funding calls |
-+| --- | --- | --- | --- |
-+| Before coverage | No value-write grant | No value-write grant | Inhibited |
-+| Coverage start through cutoff parent | Explicit value-write grant | No value-write grant | Inhibited |
-+| Cutoff user transactions | Explicit value-write grant | No value-write grant | Inhibited |
-+| After successful cutoff reconciliation | Value-write grant revoked | Explicit value-write grant | Enabled from next block |
++On the first Izar block, the fork installs the pinned deposit runtime
++with inhibited constructor-equivalent storage. Funding is enabled at
++block end after the checked writer handoff. Signed funding first
++succeeds in the next block. Izar omits the original deposit and PQ
++registration request batches. Existing builder deposit and exit queues
++remain separate.
 +
-+The fixture uses chain ID 1, request bytes `09` and `0a` and caps of 32
-+for each funding type. `09` carries 128-byte deposit records and `0a`
-+carries 48-byte top-up records, with each batch keeping receipt order.
-+Izar retains `07` and `08` for voluntary exits and sweep thresholds.
-+The deposit and top-up fixture request bytes are provisional. A paid top-up
-+for an occupied key can retain the payment without CL credit or refund. The
-+suite exercises that path with a migration key that has no test validator.
++The offline fixtures use chain ID 1. Receipt-derived request types
++0x09, 0x0a, and 0x0b are provisional. The first two carry validator
++deposits and top-ups, and the third carries fresh builder deposits.
++The funding caps are 32, 32, and 4, respectively.
 +
-+Coverage accepts at most 1,024 original 150-byte validator records and
-+uses two checked registry calls per registration. This fork's queue
-+already uses the native parameter-first key encoding. Each checked call
-+uses the pinned fork's 30,000,000 execution gas grant and 16-storage-write
-+state gas reservoir. The runtime validation measured a cold read at 2,254 execution gas
-+and a cold write at 14,454 execution gas, with 97,920 additional state gas
-+for a new slot. These are sampled paths under the fixture gas schedule.
-+An aggregate production block budget still requires approval.
++Run the focused tests with:
 +
-+The private cutoff manifest binds the supplied canonical keys to the
-+expected EL parent hash. Complete coverage of the applicable parent
-+effects and surviving historical or pending identities is a precondition
-+for constructing that manifest. The fixture exercises the EL consumers
-+of these inputs. The CL owns typed-root verification and pending
-+processing, including the full Heze parent's original typed container,
-+empty parents, and skipped slots.
-+
-+Run `pytest tests/json_loader/test_registry_deposit_fixture.py -q` using
-+the repository's pinned environment.
-+
-+## Scheduled two-fork fixture
-+
-+The offline fixture selects Amsterdam at block zero, Bogota at block one,
-+and Izar at block two using the normal fork tracker. It preallocates the
-+registry and existing Hegota verifier. Bogota grants SYSTEM authority and
-+records the original validator dequeue keys. The deposit account is absent.
-+
-+At Izar activation, the fork installs the reviewed deposit runtime and
-+constructor-equivalent inhibited storage in the block overlay at the
-+fixture address. This private allocation models the deployment state
-+without running a factory transaction. The state and authority updates
-+commit only if the whole block passes. The fixture ties migration to the
-+actual preceding EL header and supplies a bounded set of surviving keys.
-+The beacon roots are synthetic inputs for a separate paired replay.
-+
-+The first Izar block stops legacy deposit extraction and both PQ dequeues.
-+An I* top-up for a covered key fails while the deposit is inhibited. The
-+checked enable at end I* follows migration and the deposit writer grant.
-+Signed funding requests first appear at I*+1. Regression cases reject the
-+three retired request commitments, a mismatched parent manifest, and a
-+pending migration conflict with rollback.
++```sh
++pytest -q tests/json_loader/test_registry_deposit_fixture.py
++```
 diff --git a/tests/json_loader/registry_deposit_data/builder_candidate_deposit.hex b/tests/json_loader/registry_deposit_data/builder_candidate_deposit.hex
 new file mode 100644
 index 0000000000000000000000000000000000000000..1030e36bb86a379cad570ecf3c7a9d9033af4681
@@ -20135,10 +20253,10 @@ index 0000000000000000000000000000000000000000..8f0164c19c8be897350a0df7d516d1fe
 +3460bb575f3560e01c80636984394014602957806315459db91460465763b5f0d35c1460745760bb565b503660241860bb576004355f525f60205260405f20545f5260205ff35b503660441860bb57335f52600160205260405f205460011860bb576024356004355f525f60205260405f2055005b3660441860bb573373fffffffffffffffffffffffffffffffffffffffe1860bb5760043560a01c60bb5760243560011c60bb576024356004355f52600160205260405f2055005b5f5ffd
 diff --git a/tests/json_loader/test_registry_deposit_fixture.py b/tests/json_loader/test_registry_deposit_fixture.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..ceea25d083d6a3a31a141197c91a10307022fd19
+index 0000000000000000000000000000000000000000..e1649224f556180208960ccd7dcfeaa341bcc95e
 --- /dev/null
 +++ b/tests/json_loader/test_registry_deposit_fixture.py
-@@ -0,0 +1,852 @@
+@@ -0,0 +1,1098 @@
 +"""Exercise the opt-in registry transition with reviewed runtime artifacts."""
 +
 +import json
@@ -20152,17 +20270,35 @@ index 0000000000000000000000000000000000000000..ceea25d083d6a3a31a141197c91a1030
 +from ethereum_types.bytes import Bytes8, Bytes32, Bytes256
 +from ethereum_types.numeric import U64, U256, Uint
 +from execution_testing import Address as FixtureAddress
-+from execution_testing import Bytes, Transaction
-+from execution_testing.forks import Bogota
++from execution_testing import Alloc, Bytes, Environment, Transaction
++from execution_testing.client_clis.clis.execution_specs import (
++    ExecutionSpecsTransitionTool,
++)
++from execution_testing.client_clis.transition_tool import TransitionTool
++from execution_testing.evm_tools.t8n import T8N, ForkCache
++from execution_testing.forks import (
++    Amsterdam,
++    Bogota,
++    BogotaToIzarAtTime15k,
++    Izar,
++)
 +from execution_testing.forks.forks.eips.bogota.eip_8483 import (
 +    BuilderPQRegistrationRequest,
 +    ValidatorPQRegistrationRequest,
 +)
 +from execution_testing.forks.forks.eips.prague.eip_6110 import DepositRequest
++from execution_testing.specs.blockchain import (
++    Block as FillerBlock,
++)
++from execution_testing.specs.blockchain import (
++    BlockchainTest,
++    apply_new_parent,
++)
 +
 +from ethereum.crypto.hash import keccak256
 +from ethereum.exceptions import InvalidBlock
 +from ethereum.fork_criteria import ByBlockNumber
++from ethereum.forks.amsterdam.blocks import Block as AmsterdamBlock
 +from ethereum.forks.amsterdam.fork import BlockChain as AmsterdamChain
 +from ethereum.forks.bogota import registry_deposit as registry
 +from ethereum.forks.bogota import vm
@@ -20176,9 +20312,9 @@ index 0000000000000000000000000000000000000000..ceea25d083d6a3a31a141197c91a1030
 +    EMPTY_OMMER_HASH,
 +    SYSTEM_ADDRESS,
 +    VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS,
-+    BlockChain,
 +    apply_body,
 +    calculate_base_fee_per_gas,
++    checked_empty_call,
 +    cover_validator_registrations,
 +    state_transition,
 +)
@@ -20189,6 +20325,7 @@ index 0000000000000000000000000000000000000000..ceea25d083d6a3a31a141197c91a1030
 +)
 +from ethereum.forks.bogota.state_tracker import BlockState, extract_block_diff
 +from ethereum.forks.bogota.transactions import LegacyTransaction
++from ethereum.forks.izar import fork as izar_fork
 +from ethereum.forks.izar import vm as izar_vm
 +from ethereum.forks.izar.blocks import Log, Receipt
 +from ethereum.forks.izar.fork import extract_funding_requests
@@ -20255,6 +20392,8 @@ index 0000000000000000000000000000000000000000..ceea25d083d6a3a31a141197c91a1030
 +    pre = State()
 +    for raw_address, fields in Bogota.pre_allocation_blockchain().items():
 +        address = Address(bytes(FixtureAddress(raw_address)))
++        if address == registry.REGISTRY_ADDRESS:
++            continue
 +        code_hash = store_code(pre, Bytes(fields["code"]))
 +        set_account(pre, address, Account(Uint(1), U256(0), code_hash))
 +        for key, value in fields.get("storage", {}).items():
@@ -20332,6 +20471,25 @@ index 0000000000000000000000000000000000000000..ceea25d083d6a3a31a141197c91a1030
 +    )
 +
 +
++def grant_system_before_bogota(state: State) -> None:
++    """Execute the checked deployment grant before preparing genesis."""
++    context = environment(state, 0)
++    checked_empty_call(
++        context,
++        registry.REGISTRY_ADDRESS,
++        bytes.fromhex("b5f0d35c")
++        + SYSTEM_ADDRESS.rjust(32, b"\x00")
++        + word(1),
++    )
++    apply_changes_to_state(state, extract_block_diff(context.state))
++    assert (
++        state.get_storage(
++            registry.REGISTRY_ADDRESS, writer_slot(SYSTEM_ADDRESS)
++        )
++        == 1
++    )
++
++
 +class OfflineReplay:
 +    """Build headers locally and import them through sync's fork tracker."""
 +
@@ -20342,25 +20500,17 @@ index 0000000000000000000000000000000000000000..ceea25d083d6a3a31a141197c91a1030
 +        *,
 +        coverage: int = 1,
 +        cutoff: int = 2,
-+        builder_funding: bool = False,
++        grant_system: bool = True,
 +    ) -> None:
++        if grant_system:
++            grant_system_before_bogota(state)
 +        genesis = replace(
 +            header(environment(state, 0), ZERO), state_root=state_root(state)
 +        )
-+        runtime_file = (
-+            "builder_candidate_deposit.hex"
-+            if builder_funding
-+            else "credential_deposit.hex"
++        predecessor = rlp.decode_to(
++            AmsterdamBlock, rlp.encode(Block(genesis, (), (), ()))
 +        )
-+        runtime = bytes.fromhex((FIXTURES / runtime_file).read_text())
-+        self.chain = BlockChain(
-+            [Block(genesis, (), (), ())],
-+            state,
-+            U64(1),
-+            registry.RegistryDepositFixture(
-+                Uint(coverage), Uint(cutoff), ZERO, runtime, builder_funding
-+            ),
-+        )
++        self.chain = AmsterdamChain([predecessor], state, U64(1))
 +        forks = [
 +            Hardfork.by_short_name(name)
 +            for name in ("amsterdam", "bogota", "izar")
@@ -20398,15 +20548,10 @@ index 0000000000000000000000000000000000000000..ceea25d083d6a3a31a141197c91a1030
 +    def activate_coverage(
 +        self, transactions: tuple[LegacyTransaction, ...]
 +    ) -> Any:
-+        """Import Bogota and pin the cutoff parent."""
++        """Import a block through the scheduled Bogota fork."""
 +        block, output, _ = self.prepare(transactions)
 +        self.import_block(block)
 +        assert self.dispatch.active_fork.short_name == "bogota"
-+        assert self.chain.registry_fixture is not None
-+        self.chain.registry_fixture = replace(
-+            self.chain.registry_fixture,
-+            activation_parent_hash=keccak256(rlp.encode(block.header)),
-+        )
 +        return output
 +
 +
@@ -20434,6 +20579,17 @@ index 0000000000000000000000000000000000000000..ceea25d083d6a3a31a141197c91a1030
 +    replay.import_block(valid)
 +    assert replay.dispatch.active_fork.short_name == "izar"
 +    assert state_root(state) == valid.header.state_root
++
++
++def test_bogota_requires_parent_system_grant(
++    state: State, monkeypatch: pytest.MonkeyPatch
++) -> None:
++    """Reject the first Bogota block before a missing grant can be repaired."""
++    replay = OfflineReplay(state, monkeypatch, grant_system=False)
++    before = state_root(state)
++    with pytest.raises(InvalidBlock, match="Missing pre-Bogota"):
++        replay.prepare(())
++    assert state_root(state) == before
 +
 +
 +def test_coverage_rejects_prefunding_the_deposit_address(
@@ -20548,7 +20704,8 @@ index 0000000000000000000000000000000000000000..ceea25d083d6a3a31a141197c91a1030
 +
 +
 +def test_transition_with_previous_fork_chain(state: State) -> None:
-+    """Keep the default transition compatible with the inherited chain."""
++    """Keep the native transition compatible with the inherited chain."""
++    grant_system_before_bogota(state)
 +    parent_header = header(environment(state, 1), ZERO)
 +    parent_hash = keccak256(rlp.encode(parent_header))
 +    ctx = environment(state, 2)
@@ -20636,7 +20793,7 @@ index 0000000000000000000000000000000000000000..ceea25d083d6a3a31a141197c91a1030
 +        state.get_storage(
 +            registry.REGISTRY_ADDRESS, writer_slot(SYSTEM_ADDRESS)
 +        )
-+        == 0
++        == 1
 +    )
 +    historical = replay.activate_coverage(())
 +    assert historical.requests == [
@@ -20707,17 +20864,12 @@ index 0000000000000000000000000000000000000000..ceea25d083d6a3a31a141197c91a1030
 +    assert parse_deposit_requests(cutoff) == bytes(legacy_deposit)
 +    first_receipt = trie_get(cutoff.receipts_trie, cutoff.receipt_keys[0])
 +    assert isinstance(first_receipt, Receipt) and not first_receipt.succeeded
-+    fixture = replay.chain.registry_fixture
-+    assert fixture is not None
 +    pre_root = state_root(state)
-+    replay.chain.registry_fixture = replace(
-+        fixture, activation_parent_hash=ZERO
-+    )
-+    with pytest.raises(InvalidBlock, match="activation parent"):
-+        replay.import_block(cutoff_block)
++    wrong_parent = replace(cutoff_block.header, parent_hash=ZERO)
++    with pytest.raises(InvalidBlock):
++        replay.import_block(replace(cutoff_block, header=wrong_parent))
 +    assert state_root(state) == pre_root
 +    assert state.get_account_optional(registry.DEPOSIT_ADDRESS) is None
-+    replay.chain.registry_fixture = fixture
 +    queue_addresses = {
 +        VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS,
 +        BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS,
@@ -20826,7 +20978,7 @@ index 0000000000000000000000000000000000000000..ceea25d083d6a3a31a141197c91a1030
 +    vectors = json.loads(
 +        (FIXTURES / "builder_deposit_vectors.json").read_text()
 +    )["vectors"]
-+    replay = OfflineReplay(state, monkeypatch, builder_funding=True)
++    replay = OfflineReplay(state, monkeypatch)
 +    replay.activate_coverage(())
 +
 +    def funding_tx(index: int, nonce: int) -> LegacyTransaction:
@@ -20842,10 +20994,30 @@ index 0000000000000000000000000000000000000000..ceea25d083d6a3a31a141197c91a1030
 +    receipt = trie_get(output.receipts_trie, output.receipt_keys[0])
 +    assert isinstance(receipt, Receipt) and not receipt.succeeded
 +    assert output.requests == []
++    deposit_changes = next(
++        account
++        for account in output.block_access_list
++        if account.address == registry.DEPOSIT_ADDRESS
++    )
++    inhibitor_changes = next(
++        slot.changes
++        for slot in deposit_changes.storage_changes
++        if slot.slot == 0
++    )
++    assert [
++        (int(change.block_access_index), int(change.new_value))
++        for change in inhibitor_changes
++    ] == [(0, int(U256.MAX_VALUE)), (2, 0)]
 +    replay.import_block(cutoff)
 +
 +    transactions = tuple(funding_tx(i, i + 1) for i in range(5))
 +    block, output, _ = replay.prepare(transactions)
++    assert all(
++        slot.slot != 0
++        for account in output.block_access_list
++        if account.address == registry.DEPOSIT_ADDRESS
++        for slot in account.storage_changes
++    )
 +    expected = bytes.fromhex("0b") + b"".join(
 +        bytes.fromhex(vector["log"])[1:] for vector in vectors[:4]
 +    )
@@ -20885,6 +21057,203 @@ index 0000000000000000000000000000000000000000..ceea25d083d6a3a31a141197c91a1030
 +        b"\x0b" + bytes.fromhex(vectors[4]["log"])[1:]
 +    ]
 +    replay.import_block(refill)
++
++
++def test_native_t8n_matches_dispatch(
++    state: State, monkeypatch: pytest.MonkeyPatch
++) -> None:
++    """Compare t8n with signed native imports and check allocation rollback."""
++    vectors = json.loads(
++        (FIXTURES / "builder_deposit_vectors.json").read_text()
++    )["vectors"]
++    vector = vectors[0]
++    replay = OfflineReplay(state, monkeypatch)
++    cache = ForkCache()
++
++    def allocation() -> Alloc:
++        return Alloc.model_validate(
++            {
++                bytes(address).hex(): {
++                    "nonce": int(account.nonce),
++                    "balance": int(account.balance),
++                    "code": "0x"
++                    + bytes(state.get_code(account.code_hash)).hex(),
++                    "storage": {
++                        int.from_bytes(slot): int(value)
++                        for slot, value in storage._data.items()
++                    }
++                    if (storage := state._storage_tries.get(address))
++                    else {},
++                }
++                for address, account in state._main_trie._data.items()
++                if account is not None
++            }
++        )
++
++    def fill(
++        block: Any,
++        txs: list[Transaction],
++        fork: Any,
++        parent_fork: Any,
++        *,
++        alloc: Alloc | None = None,
++    ) -> Any:
++        header = block.header
++        return T8N(
++            TransitionTool.TransitionToolData(
++                alloc=allocation() if alloc is None else alloc,
++                env=Environment(
++                    number=int(header.number),
++                    timestamp=int(header.timestamp),
++                    slot_number=int(header.slot_number),
++                    gas_limit=int(header.gas_limit),
++                    base_fee_per_gas=int(header.base_fee_per_gas),
++                    fee_recipient=header.coinbase,
++                    parent_beacon_block_root=header.parent_beacon_block_root,
++                    block_hashes={int(header.number) - 1: header.parent_hash},
++                    excess_blob_gas=int(header.excess_blob_gas),
++                    prev_randao=int.from_bytes(header.prev_randao),
++                ),
++                txs=txs,
++                fork=fork,
++                parent_fork=parent_fork,
++                chain_id=1,
++                reward=-1,
++                blob_schedule=None,
++            ),
++            cache=cache,
++        ).run()
++
++    for number, fork, parent_fork in (
++        (1, Bogota, Amsterdam),
++        (2, Izar, Bogota),
++        (3, Izar, Izar),
++    ):
++        txs = []
++        if number > 1:
++            txs = [
++                Transaction(
++                    nonce=number - 2,
++                    to=registry.DEPOSIT_ADDRESS,
++                    data=bytes.fromhex(vector["calldata"]),
++                    value=vector["amount_gwei"] * 10**9,
++                    gas_limit=3_000_000,
++                ).with_signature_and_sender()
++            ]
++        signed = tuple(
++            rlp.decode_to(LegacyTransaction, tx.rlp()) for tx in txs
++        )
++        block, native, _ = replay.prepare(signed)
++        if number == 2:
++            broken = allocation()
++            verifier = FixtureAddress(registry.VERIFIER_ADDRESS)
++            verifier_account = broken[verifier]
++            assert verifier_account is not None
++            broken[verifier] = verifier_account.model_copy(
++                update={"code": Bytes()}
++            )
++            broken.migrate_state_commitment(fork.state_commitment())
++            before = broken.state_root()
++            rejected = fill(block, txs, fork, parent_fork, alloc=broken)
++            assert rejected.result.block_exception is not None
++            assert rejected.alloc.materialize().state_root() == before
++            assert (
++                FixtureAddress(registry.DEPOSIT_ADDRESS)
++                not in rejected.alloc.materialize()
++            )
++
++            def reject_requests(*args: Any, **kwargs: Any) -> None:
++                raise InvalidBlock
++
++            with monkeypatch.context() as patch:
++                patch.setattr(
++                    izar_fork,
++                    "process_general_purpose_requests",
++                    reject_requests,
++                )
++                rejected = fill(block, txs, fork, parent_fork)
++            assert rejected.result.block_exception is not None
++            assert rejected.alloc.materialize().state_root() == state_root(
++                state
++            )
++        result = fill(block, txs, fork, parent_fork).result
++        assert result.block_exception is None
++        assert result.state_root == block.header.state_root
++        assert result.receipts_root == block.header.receipt_root
++        assert (
++            result.block_access_list_hash
++            == block.header.block_access_list_hash
++        )
++        assert list(result.requests or []) == native.requests
++        assert result.requests_hash == block.header.requests_hash
++        assert (len(native.requests) == 1) == (number == 3)
++        replay.import_block(block)
++
++
++def test_eest_resolves_izar_parent_schedule() -> None:
++    """Fill I* and I*+1 with the normal EEST parent fork selection."""
++    vector = json.loads(
++        (FIXTURES / "builder_deposit_vectors.json").read_text()
++    )["vectors"][0]
++    sender = Transaction(gas_limit=21_000).with_signature_and_sender().sender
++    assert sender is not None
++    pre = Alloc.model_validate(
++        {
++            **Bogota.pre_allocation_blockchain(),
++            sender: {"balance": 10**24},
++        }
++    )
++    filler = BlockchainTest(
++        pre=pre,
++        post=Alloc(),
++        fork=BogotaToIzarAtTime15k,
++        chain_id=1,
++        blocks=[],
++    )
++    tool = ExecutionSpecsTransitionTool()
++    env = Environment(
++        parent_timestamp=14_999,
++        parent_gas_limit=60_000_000,
++        parent_gas_used=0,
++        parent_base_fee_per_gas=1,
++        parent_blob_gas_used=0,
++        parent_excess_blob_gas=0,
++        slot_number=0,
++        block_hashes={0: ZERO},
++    )
++    try:
++        for index in range(2):
++            tx = Transaction(
++                nonce=index,
++                to=registry.DEPOSIT_ADDRESS,
++                data=bytes.fromhex(vector["calldata"]),
++                value=vector["amount_gwei"] * 10**9,
++                gas_limit=3_000_000,
++            )
++            built = filler.generate_block_data(
++                tool,
++                FillerBlock(
++                    timestamp=15_000 + index,
++                    slot_number=index + 1,
++                    txs=[tx],
++                ),
++                env,
++                pre,
++            )
++            assert not built.result.block_exception
++            assert built.requests == (
++                [Bytes(b"\x0b" + bytes.fromhex(vector["log"])[1:])]
++                if index
++                else []
++            )
++            env = apply_new_parent(built.env, built.header)
++            pre = (
++                built.alloc
++                if isinstance(built.alloc, Alloc)
++                else built.alloc.materialize()
++            )
++    finally:
++        tool.shutdown()
 +
 +
 +@pytest.mark.parametrize(
@@ -20947,21 +21316,16 @@ index 0000000000000000000000000000000000000000..ceea25d083d6a3a31a141197c91a1030
 +
 +    accepted = extract_funding_requests(output_for(validator_logs))
 +    mixed = output_for(ignored + validator_logs + (builder,) * 4)
-+    assert extract_funding_requests(mixed, builder_funding=True) == (
++    assert extract_funding_requests(mixed) == (
 +        accepted + [b"\x0b" + bytes(68 * 4)]
 +    )
-+    with pytest.raises(InvalidBlock, match="Malformed"):
-+        extract_funding_requests(mixed)
 +    for malformed in (payload[:-1], payload + b"\x00"):
 +        with pytest.raises(InvalidBlock, match="Malformed"):
 +            extract_funding_requests(
 +                output_for((Log(emitter, (), malformed),)),
-+                builder_funding=True,
 +            )
 +    with pytest.raises(InvalidBlock, match="Builder funding cap exceeded"):
-+        extract_funding_requests(
-+            output_for((builder,) * 5), builder_funding=True
-+        )
++        extract_funding_requests(output_for((builder,) * 5))
 +
 +
 +@pytest.mark.parametrize("prior", [0, 1, 2])
