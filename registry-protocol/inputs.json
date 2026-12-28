@@ -8,6 +8,14 @@
     "reth": ["5b1888143685ba217b3e4f8c91937b6c3e02dbf5", "53a5a0710b4a6189fcc93e8743d4a1aa36221fcc"],
     "ethlib": ["ba5e8de0139f3f998556f791192ac3718c6957c3", "808a662ccc26b390fb41665851ad7204a1f27589"]
   },
+  "scheduled_reference": {
+    "reviewed_eip": "cec6f60527bf8c785a12d32939b9945819180024",
+    "diagram_source": "c2bdb92c6bc86c355b5553557dde52c12b9bcfc4",
+    "diagrams": {
+      "fork-handoff": "580a8b8fa057aee909cc31a95e269456a19686881516198f7acdef6acf2e254d",
+      "builder-delivery": "e720e23e1a7a3d59e6b1d52294e991221ce59b142a6b97461513ccc4885f5c43"
+    }
+  },
   "vector_sha256": "642cbfdb2ebf6dd964cb11f7db67b2d93f2e89df75774e78c41f375e42be9b2e",
   "reported_runtime_tests": 308,
   "reported_paired_reference_validation": {

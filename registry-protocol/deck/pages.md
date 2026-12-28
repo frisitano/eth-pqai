@@ -31,13 +31,17 @@ theme: default
 
 # Builder deposits
 
-The fresh-builder candidate uses a separate registry key domain and a distinct request batch.
+The offline reference uses a separate registry key domain and a provisional `0x0b` request batch. Builder top-ups and EIP-8282 cutover remain open.
 
 [Builder deposits](../book/builder-deposits.html)
 
 ---
 
 # Execution and consensus
+
+Scheduled Bogota covers forwarded keys before Izar. Izar enables the new deposit contract at block end, with admission from I*+1. Production scheduling and live client qualification remain open.
+
+[Scheduled fork transition](../book/transition.html)
 
 - [Execution Specs protocol diff](../book/execution-specs-patch.html)
 - [Consensus Specs full-parent cutoff patch](../book/consensus-specs-patch.html)

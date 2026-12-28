@@ -28,9 +28,9 @@
     "scope": "Reviewed EIP source",
     "origin": "https://github.com/frisitano/EIPs.git",
     "ref": "refs/heads/eth-pqai/main",
-    "commit": "b9b5cb6a69a73032dd84b15f6081b3b9034e26cf",
-    "tree": "e5650bd696a7995386c3eeaee71ab17a5535b3c9",
-    "base_commit": "5ce5c62af0de4cea111d49e136281190950e4644",
+    "commit": "c2bdb92c6bc86c355b5553557dde52c12b9bcfc4",
+    "tree": "f39c6823ef81df68460cea532a4bc364ae50be8f",
+    "base_commit": "b9b5cb6a69a73032dd84b15f6081b3b9034e26cf",
     "previous_ref": "refs/heads/eth-pqai/eips",
     "submodule": "components/eips"
   },
@@ -58,11 +58,11 @@
     "scope": "Published mdBook and Slidev source; historical generator inputs are separate",
     "origin": "https://github.com/frisitano/slides.git",
     "ref": "refs/heads/eth-pqai/main",
-    "commit": "e24a8785c37e816d44f4e0c819c4831d2eb7730a",
-    "tree": "fb77b8c9bfb5d2c3ea87def3694667571f9317be",
-    "subtree": "338e8a199ebed747c12097f093fafca8990d0183",
+    "commit": "b0f59f20dc736513fc287b42ce2f805f63688c7f",
+    "tree": "a4328ae5278c111c3ec3d2dc4de4667c03115d41",
+    "subtree": "ce73c13d5522465f2c77dd26fd1a76adbfae7e7c",
     "previous_ref": "refs/heads/eth-pqai/docs",
-    "base_commit": "c23c3c7ca2da26fd8455283e19f4d1560e32aff8",
+    "base_commit": "e24a8785c37e816d44f4e0c819c4831d2eb7730a",
     "submodule": "components/documentation"
   },
   "execution-specs": {

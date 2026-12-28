@@ -52,6 +52,20 @@ def eip_links(match):
     return match[0]
 
 
+inputs = json.loads((root / "registry-protocol/inputs.json").read_text())
+scheduled = inputs["scheduled_reference"]
+revision = sources["eips"]["commit"]
+if scheduled["diagram_source"] != revision:
+    raise ValueError("Scheduled reference diagram pin does not match EIPs")
+for diagram in ("fork-handoff", "builder-delivery"):
+    data = blob("eips", f"assets/eip-8394/{diagram}.svg")
+    if hashlib.sha256(data).hexdigest() != scheduled["diagrams"][diagram]:
+        raise ValueError(f"Scheduled reference diagram digest mismatch: {diagram}")
+    (out / f"scheduled-{diagram}.svg").write_bytes(data)
+write("scheduled-eip.md", f"Read [the published EIP and diagrams]"
+      f"(https://github.com/frisitano/EIPs/blob/{revision}/EIPS/eip-8394.md).")
+
+
 for draft, key, header in (
     ("eip-key-value-registry", "registry", "| Signature | Selector |"),
     ("eip-8394", "deposit", "| Tag | Operation |"),

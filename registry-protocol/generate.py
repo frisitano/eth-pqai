@@ -11,8 +11,9 @@ ROOT = Path(__file__).resolve().parent
 pins = json.loads((ROOT / "inputs.json").read_text())
 
 
-def blob(repo, path):
-    revision = pins["sources"][repo][0]
+def blob(repo, path, revision=None):
+    if revision is None:
+        revision = pins["sources"][repo][0]
     return subprocess.check_output(
         ["git", "-C", str(inputs / repo), "cat-file", "blob", f"{revision}:{path}"]
     )
@@ -259,6 +260,23 @@ def generate():
     ) + f"\n- Shared funding vectors · SHA-256 `{pins['vector_sha256']}`")
     for diagram in ("contract-admission", "fork-handoff", "request-delivery"):
         (output / f"{diagram}.svg").write_bytes(blob("eips", f"assets/eip-8394/{diagram}.svg"))
+
+    scheduled = pins["scheduled_reference"]
+    for diagram, digest in scheduled["diagrams"].items():
+        path = f"assets/eip-8394/{diagram}.svg"
+        data = blob("eips", path, scheduled["diagram_source"])
+        if hashlib.sha256(data).hexdigest() != digest or data != blob(
+            "eips", path, scheduled["reviewed_eip"]
+        ):
+            raise ValueError(f"Scheduled reference diagram mismatch: {diagram}")
+        (output / f"scheduled-{diagram}.svg").write_bytes(data)
+
+    write("scheduled-eip.md", (
+        f"Reviewed EIP text `{scheduled['reviewed_eip']}`. "
+        f"The diagrams below use the identical SVG bytes from the sanitized "
+        f"EIP source `{scheduled['diagram_source']}`."
+    ))
+
 
 
 if __name__ == "__main__":

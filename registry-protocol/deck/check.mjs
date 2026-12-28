@@ -47,7 +47,7 @@ const slides = [
   { title: 'One receipt path, two batches', clicks: 3, diagram: true,
     requestNames: ['DepositRequest', 'DepositRequests', 'TopUpRequest', 'TopUpRequests'] },
   { title: 'Coverage, cutoff, then admission', clicks: 3, diagram: true },
-  { title: 'Commissioned offline EL fork split', clicks: 0 },
+  { title: 'Scheduled Bogota and Izar', clicks: 0 },
   { title: 'Enable clears the new inhibitor', clicks: 2, code: 'deposit-enable',
     highlights: ['%size(1)', 'push 0', 'reset:'] },
   { title: 'Preserve the parent commitment', clicks: 3, diagram: true,

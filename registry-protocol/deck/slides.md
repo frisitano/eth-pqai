@@ -264,14 +264,14 @@ The reviewed combined EL fixture exercises both contracts in one opt-in Hegota p
 
 ---
 
-# Commissioned offline EL fork split
+# Scheduled Bogota and Izar
 
 <div class="state-grid two">
   <section><strong>Bogota coverage</strong><p>H* is the first EIP-8483 dequeue. With only the registry deployed, SYSTEM marks forwarded validator and builder PQ keys spent in distinct role domains and forwards original bytes.</p></section>
-  <section><strong>Private post-Bogota test fork</strong><p>Deploy the new deposit inhibited at I*. Retire the three request types. Use the recorded entries with no EL reconciliation or backfill. Check parent, coverage and grants before enabling at end-I*.</p></section>
+  <section><strong>Scheduled Izar reference transition</strong><p>Install the new deposit inhibited at I*. Retire the three request types. Use the recorded entries with no EL reconciliation or backfill. Use normal parent-link validation. At end-I*, revoke the SYSTEM writer, grant the deposit writer and enable through checked calls.</p></section>
 </div>
 
-<p class="callout">Test funding from I*+1 and rollback on failed activation. New GEAS deposit handles builder funding. Legacy EIP-8282 queues and cutoff remain separate.</p>
+<p class="callout">Reviewed EL <code>15bcdae4</code> uses explicit test scheduling. Funding opens at I*+1. The book lists separate historical witness pins. Production and live client integration remain open.</p>
 
 ---
 
